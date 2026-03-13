@@ -1,17 +1,17 @@
-# ESP32 LED Sign Driver
+# LED Sign
 
-Network-controlled driver for London Hackspace LED Tiles V2 (MBI5034-based 64x16 RGB panels) using ESP32 or ESP32-C3.
+Network-controlled LED panel driver for London Hackspace LED Tiles V2 (MBI5034-based, 64x16 RGB).
 
-Receives frames over UDP from a Python controller (e.g., on a Raspberry Pi), making it easy to display clocks, text, animations, and more.
+The ESP32 connects to WiFi and receives frames over UDP from a Python controller. On boot, the display shows its IP address for easy connection.
 
 ## Hardware
 
-### LED Panel Specifications
+### Panel Specs
 
-- **Resolution**: 64×16 RGB pixels (1024 LEDs)
+- **Resolution**: 64×16 pixels (1024 RGB LEDs)
+- **Colors**: 3-bit (8 colors) - LEDs are on/off, brightness via PWM
 - **Driver ICs**: MBI5034 (16-bit shift registers)
-- **Scan type**: 1/4 scan (4 address combinations)
-- **Color depth**: 3-bit (8 colors) - LEDs are on/off only
+- **Scan**: 1/4 scan multiplexing
 - **Power**: ~7A @ 5V per panel
 
 Reference: https://wiki.london.hackspace.org.uk/view/LED_tiles_V2
@@ -20,361 +20,255 @@ Reference: https://wiki.london.hackspace.org.uk/view/LED_tiles_V2
 
 #### ESP32-C3
 
-| ESP32-C3 | Panel Signal | Function |
-|----------|--------------|----------|
-| GPIO2 | D1 | Data line 1 (top 8 rows) |
-| GPIO3 | D2 | Data line 2 (bottom 8 rows) |
-| GPIO4 | CLK | Clock |
-| GPIO5 | LAT | Latch |
-| GPIO6 | OE | Output Enable (active LOW) |
-| GPIO7 | A0 | Address bit 0 |
-| GPIO8 | A1 | Address bit 1 |
-| GND | GND | Ground |
+| GPIO | Signal | Function |
+|------|--------|----------|
+| 2 | D1 | Data (top 8 rows) |
+| 3 | D2 | Data (bottom 8 rows) |
+| 4 | CLK | Clock |
+| 5 | LAT | Latch |
+| 6 | OE | Output Enable |
+| 7 | A0 | Address bit 0 |
+| 8 | A1 | Address bit 1 |
 
 #### Standard ESP32
 
-| ESP32 | Panel Signal | Function |
-|-------|--------------|----------|
-| GPIO25 | D1 | Data line 1 (top 8 rows) |
-| GPIO26 | D2 | Data line 2 (bottom 8 rows) |
-| GPIO23 | CLK | Clock |
-| GPIO22 | LAT | Latch |
-| GPIO21 | OE | Output Enable (active LOW) |
-| GPIO19 | A0 | Address bit 0 |
-| GPIO18 | A1 | Address bit 1 |
-| GND | GND | Ground |
+| GPIO | Signal | Function |
+|------|--------|----------|
+| 25 | D1 | Data (top 8 rows) |
+| 26 | D2 | Data (bottom 8 rows) |
+| 23 | CLK | Clock |
+| 22 | LAT | Latch |
+| 21 | OE | Output Enable |
+| 19 | A0 | Address bit 0 |
+| 18 | A1 | Address bit 1 |
 
-### Power Supply
+### Power
 
-**Important**: Do not power the panel through the ESP32.
+- Use a 5V 10A+ power supply connected directly to the panel
+- Connect all 8 Vcc pins on the panel
+- Share ground between PSU, panel, and ESP32
+- **Do not** power the panel through the ESP32
 
-- Connect a 5V 10A+ power supply directly to the panel's power connector
-- All 8 Vcc pins on the panel must be connected
-- Connect PSU ground to both the panel and ESP32 GND
+## ESP32 Setup
 
-## Building & Uploading
+### 1. Configure WiFi
 
-### Prerequisites
+Edit `src/main.cpp`:
 
-- [PlatformIO](https://platformio.org/) (VS Code extension or CLI)
+```cpp
+const char WIFI_SSID[] = "YourNetwork";
+const char WIFI_PASS[] = "YourPassword";
+```
 
-### Build Commands
+### 2. Build & Upload
+
+Requires [PlatformIO](https://platformio.org/).
 
 ```bash
-# For ESP32-C3
-pio run -e esp32c3
+# ESP32-C3
 pio run -e esp32c3 -t upload
 
-# For standard ESP32
-pio run -e esp32dev
+# Standard ESP32
 pio run -e esp32dev -t upload
+```
 
-# Open serial monitor
+### 3. Connect
+
+Open serial monitor to see status:
+
+```bash
 pio device monitor
 ```
 
-## Usage
+On successful connection, the panel displays its IP address.
 
 ### Serial Commands
 
-Connect via serial monitor at 115200 baud. Send single characters:
-
-| Command | Description |
-|---------|-------------|
-| `t` | Test pattern - 4 color bars (R, G, B, white) |
-| `s` | Animated rainbow stripes |
-| `r` | Row test - lights each row sequentially |
-| `x` | Scrolling "HELLO ESP32" text |
-| `q` | Quadrant test - cycles through 4 quadrants |
-| `b` | Bit group test - diagnostic for data format |
+| Key | Action |
+|-----|--------|
+| `t` | Test pattern |
 | `c` | Clear display |
-| `h` | Show help |
-
-### Available Colors (3-bit RGB)
-
-| Color | R | G | B |
-|-------|---|---|---|
-| Black | 0 | 0 | 0 |
-| Red | 1 | 0 | 0 |
-| Green | 0 | 1 | 0 |
-| Blue | 0 | 0 | 1 |
-| Yellow | 1 | 1 | 0 |
-| Cyan | 0 | 1 | 1 |
-| Magenta | 1 | 0 | 1 |
-| White | 1 | 1 | 1 |
-
-## Technical Details
-
-### Panel Architecture
-
-The panel uses a 1/4 scan multiplexing scheme:
-
-- **D1**: Drives top 8 rows (0-7)
-- **D2**: Drives bottom 8 rows (8-15)
-- **A0, A1**: Select which row pair is active (4 combinations)
-- **CLK**: Clocks data into shift registers
-- **LAT**: Latches data to output drivers
-- **OE**: Output enable (active LOW)
-
-### Row Mapping
-
-Each address (bank) loads two rows per data line:
-
-| Bank (A1:A0) | D1 Rows | D2 Rows |
-|--------------|---------|---------|
-| 0 (00) | 0, 4 | 8, 12 |
-| 1 (01) | 1, 5 | 9, 13 |
-| 2 (10) | 2, 6 | 10, 14 |
-| 3 (11) | 3, 7 | 11, 15 |
-
-### Data Format
-
-Each bank requires 384 bits (48 bytes) per data line, organized as 8 groups of 48 bits:
-
-```
-For each group (8 x-pixels):
-  [8 bits Blue, Row A  ]  bits 0-7
-  [8 bits Blue, Row B  ]  bits 8-15
-  [8 bits Green, Row A ]  bits 16-23
-  [8 bits Green, Row B ]  bits 24-31
-  [8 bits Red, Row A   ]  bits 32-39
-  [8 bits Red, Row B   ]  bits 40-47
-
-8 groups × 48 bits = 384 bits per data line
-```
-
-### Refresh Sequence
-
-1. Set OE=HIGH (disable output)
-2. For each bank (address 0-3):
-   - Clock out 384 bits on D1 and D2 simultaneously
-   - Set address lines A0, A1
-   - Pulse LAT (HIGH then LOW) to latch data
-   - Set OE=LOW (enable output)
-3. Repeat at ~400Hz for flicker-free display (~100 FPS full refresh)
-
-### Code Structure
-
-```
-src/main.cpp
-├── Frame buffer (frameR, frameG, frameB)
-├── convertFrameToSerial() - Converts frame buffer to serial format
-├── updateDisplay() - Timer ISR, clocks out data
-├── setPixel() - Set individual pixel color
-├── Drawing functions (drawTestPattern, drawText, etc.)
-└── Serial command handler
-```
-
-## Customization
-
-### Changing Pin Assignments
-
-Edit the pin definitions at the top of `src/main.cpp`:
-
-```cpp
-#if CONFIG_IDF_TARGET_ESP32C3
-    #define PIN_D1   2
-    #define PIN_D2   3
-    // ... etc
-#else
-    #define PIN_D1   25
-    #define PIN_D2   26
-    // ... etc
-#endif
-```
-
-### Adding Custom Patterns
-
-1. Create a new draw function:
-```cpp
-void drawMyPattern() {
-    clearDisplay();
-    // Use setPixel(x, y, r, g, b) to set pixels
-    setPixel(0, 0, 1, 0, 0);  // Red pixel at (0,0)
-    convertFrameToSerial();   // Must call after modifying frame buffer
-}
-```
-
-2. Add to the mode enum and switch statements in `loop()`
-
-### Adjusting Refresh Rate
-
-The timer is configured in `setup()`:
-```cpp
-timerAlarm(refreshTimer, 2500, true, 0);  // 1MHz / 2500 = 400Hz
-```
-
-Lower values = faster refresh but more CPU usage.
-
-## Troubleshooting
-
-### No Serial Output (ESP32-C3)
-
-Ensure USB CDC is enabled in `platformio.ini`:
-```ini
-build_flags =
-    -DARDUINO_USB_MODE=1
-    -DARDUINO_USB_CDC_ON_BOOT=1
-```
-
-### Wrong Colors
-
-The color order might be swapped. Try changing the order in `convertFrameToSerial()` (swap Blue/Green/Red sections).
-
-### Garbled Display
-
-- Check wiring connections
-- Verify clock signal integrity
-- Try reducing refresh rate
-- Ensure adequate power supply
-
-### Only Part of Display Works
-
-- Run row test (`r`) to identify which rows are affected
-- Run quadrant test (`q`) to check physical layout
-- Verify address line connections (A0, A1)
-
-## Network Control
-
-The ESP32 receives frames over UDP, allowing a central controller (Raspberry Pi, PC, etc.) to generate and send display content.
-
-### Configuration
-
-Edit `src/main.cpp` to set your WiFi credentials:
-
-```cpp
-const char* WIFI_SSID = "YOUR_WIFI_SSID";
-const char* WIFI_PASS = "YOUR_WIFI_PASSWORD";
-```
-
-### Protocol
-
-```
-UDP Port: 5000
-
-Packet format (388 bytes):
-┌─────────────┬──────────────┬─────────────────────┐
-│ Magic "LS"  │ Frame number │ Packed pixel data   │
-│ (2 bytes)   │ (2 bytes LE) │ (384 bytes)         │
-└─────────────┴──────────────┴─────────────────────┘
-
-Pixel packing: 3 bits per pixel (R=bit0, G=bit1, B=bit2)
-1024 pixels × 3 bits = 3072 bits = 384 bytes
-```
-
-### Serial Commands (Network Mode)
-
-| Command | Description |
-|---------|-------------|
-| `t` | Show test pattern |
-| `c` | Clear display |
-| `s` | Show frame statistics |
-| `i` | Show IP address |
+| `s` | Show stats |
+| `i` | Show IP on display |
+| `0-9` | Set brightness |
+| `+/-` | Adjust brightness |
 
 ## Python Controller
 
-### Installation
+### Install
 
 ```bash
 cd python
-pip install Pillow
+pip install -r requirements.txt
 ```
 
-### Quick Start
+### Basic Usage
 
 ```python
-from ledsign import LEDSign, WHITE, RED
+from ledsign import LEDSign, WHITE, RED, GREEN
 
-# Connect to panel
 sign = LEDSign("192.168.1.100")
 
-# Draw something
+# Draw pixels
 sign.clear()
-sign.draw_text(4, 4, "Hello!", WHITE)
+sign.set_pixel(0, 0, RED)
+sign.draw_text(4, 4, "Hi!", WHITE)
 sign.send()
+
+# Adjust brightness (0-255)
+sign.brightness = 128
 ```
 
-### Example Scripts
+### Scripts
 
 ```bash
-# Test connection with color patterns
+# Test connection
 python test.py 192.168.1.100
 
-# Run a clock
+# Clock display
 python clock.py 192.168.1.100
 
-# Multiple panels (128×16 display)
-python clock.py 192.168.1.100 192.168.1.101
+# Screen capture (mirror your monitor)
+python screencap.py 192.168.1.100
+python screencap.py 192.168.1.100 --region 100,100,128,32
+
+# Demos (matrix, fire, plasma, pong, etc.)
+python demos.py 192.168.1.100 matrix
+python demos.py 192.168.1.100 fire
+python demos.py 192.168.1.100 pong
 ```
 
-### LEDSign API
+### Available Demos
+
+| Demo | Description |
+|------|-------------|
+| `matrix` | Matrix rain effect |
+| `fire` | Animated fire |
+| `plasma` | Plasma waves |
+| `life` | Conway's Game of Life |
+| `starfield` | Flying through stars |
+| `wave` | Sine waves |
+| `clock` | Color-changing clock |
+| `scroller` | Scrolling text |
+| `spectrum` | Fake audio spectrum |
+| `pong` | Self-playing pong |
+
+### Multi-Panel Support
 
 ```python
-# Single panel (64×16)
-sign = LEDSign(ip, port=5000)
+from ledsign import LEDSignArray
 
-sign.clear(color=BLACK)           # Clear to color
-sign.set_pixel(x, y, color)       # Set single pixel
-sign.draw_rect(x, y, w, h, color) # Draw rectangle
-sign.draw_line(x0, y0, x1, y1, color)
-sign.draw_text(x, y, text, color, font=None)
-sign.load_image(pil_image)        # Load PIL Image
-sign.send()                       # Send frame to display
-
-# Colors: BLACK, RED, GREEN, BLUE, YELLOW, CYAN, MAGENTA, WHITE
-```
-
-### LEDSignArray API
-
-```python
-# Multiple panels arranged in a grid
+# 2x1 array (128x16)
 panels = [
-    ("192.168.1.100", 0, 0),    # Panel at x=0, y=0
-    ("192.168.1.101", 64, 0),   # Panel at x=64, y=0
-    ("192.168.1.102", 0, 16),   # Panel at x=0, y=16
-    ("192.168.1.103", 64, 16),  # Panel at x=64, y=16
+    ("192.168.1.100", 0, 0),
+    ("192.168.1.101", 64, 0),
 ]
 array = LEDSignArray(panels)
 
-# Same drawing API, but on larger virtual canvas
 array.clear()
-array.draw_text(10, 10, "Big Display!", WHITE)
-array.send()  # Sends to all panels
+array.draw_text(10, 4, "Wide Display!", WHITE)
+array.send()
 ```
 
-### Multi-Panel Layouts
+## Protocol
+
+### Frame Packet (388 bytes)
 
 ```
-1×8 (512×16):  Wide banner
-┌───┬───┬───┬───┬───┬───┬───┬───┐
-│ 0 │ 1 │ 2 │ 3 │ 4 │ 5 │ 6 │ 7 │
-└───┴───┴───┴───┴───┴───┴───┴───┘
-
-2×4 (256×32):  Clock + info
-┌───┬───┬───┬───┐
-│ 0 │ 1 │ 2 │ 3 │
-├───┼───┼───┼───┤
-│ 4 │ 5 │ 6 │ 7 │
-└───┴───┴───┴───┘
-
-4×2 (128×64):  Graphics display
-┌───┬───┐
-│ 0 │ 1 │
-├───┼───┤
-│ 2 │ 3 │
-├───┼───┤
-│ 4 │ 5 │
-├───┼───┤
-│ 6 │ 7 │
-└───┴───┘
+Bytes 0-1:   Magic "LS"
+Bytes 2-3:   Frame number (uint16 LE)
+Bytes 4-387: Pixel data (384 bytes)
 ```
+
+Pixels are packed at 3 bits each (R=bit0, G=bit1, B=bit2), row-major order.
+
+### Brightness Packet (4 bytes)
+
+```
+Bytes 0-1: Magic "LB"
+Byte 2:    Brightness (0-255)
+Byte 3:    Reserved
+```
+
+### UDP Port
+
+Default: `5000`
+
+## How It Works
+
+### ESP32 Firmware
+
+1. **Boot**: Connects to WiFi, displays IP address on panel
+2. **Refresh Loop**: Timer ISR runs at 400Hz, cycling through 4 row banks
+3. **Network**: Main loop polls UDP for incoming frames
+4. **Brightness**: OE pin PWM controls global brightness
+
+### Panel Data Format
+
+The panel uses 1/4 scan multiplexing. Each refresh cycle:
+
+1. Disable output (OE high)
+2. Clock 384 bits into shift registers (D1 for top half, D2 for bottom)
+3. Set address lines (A0, A1) to select row pair
+4. Latch data
+5. Enable output (OE low)
+
+Data is organized as 8 groups of 48 bits:
+```
+For each 8-pixel group:
+  [8 bits Blue, Row A ]
+  [8 bits Blue, Row B ]
+  [8 bits Green, Row A]
+  [8 bits Green, Row B]
+  [8 bits Red, Row A  ]
+  [8 bits Red, Row B  ]
+```
+
+Row mapping per bank:
+| Bank | D1 Rows | D2 Rows |
+|------|---------|---------|
+| 0 | 0, 4 | 8, 12 |
+| 1 | 1, 5 | 9, 13 |
+| 2 | 2, 6 | 10, 14 |
+| 3 | 3, 7 | 11, 15 |
+
+## Colors
+
+| Color | R | G | B | Value |
+|-------|---|---|---|-------|
+| Black | 0 | 0 | 0 | 0 |
+| Red | 1 | 0 | 0 | 1 |
+| Green | 0 | 1 | 0 | 2 |
+| Yellow | 1 | 1 | 0 | 3 |
+| Blue | 0 | 0 | 1 | 4 |
+| Magenta | 1 | 0 | 1 | 5 |
+| Cyan | 0 | 1 | 1 | 6 |
+| White | 1 | 1 | 1 | 7 |
+
+## Troubleshooting
+
+### WiFi Won't Connect
+
+- ESP32 only supports 2.4GHz
+- Check password (special characters are OK)
+- Ensure router uses WPA2 (not WPA3)
+
+### No Display Output
+
+- Check wiring, especially ground
+- Verify 5V power to panel
+- Run test pattern via serial (`t`)
+
+### Wrong Colors/Garbled
+
+- Check CLK/LAT/OE connections
+- Ensure adequate power supply
 
 ## References
 
 - [LED Tiles V2 Wiki](https://wiki.london.hackspace.org.uk/view/LED_tiles_V2)
-- [JonRussell00/LEDpanels](https://github.com/JonRussell00/LEDpanels) - Arduino reference implementation
-- [MBI5034 Datasheet](https://www.mightex.com/mbi5034.pdf) - LED driver IC
+- [JonRussell00/LEDpanels](https://github.com/JonRussell00/LEDpanels) - Original Arduino implementation
 
 ## License
 
-MIT License - Feel free to use and modify.
+MIT

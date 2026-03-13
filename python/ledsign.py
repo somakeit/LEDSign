@@ -267,20 +267,35 @@ class LEDSignArray:
         if 0 <= x < self.total_width and 0 <= y < self.total_height:
             self.buffer[y][x] = color & 0x07
 
-    def load_image(self, image: Image.Image, threshold: int = 128):
+    def load_image(self, image: Image.Image, threshold: int = 128, dither: bool = True):
         """Load an image onto the entire array."""
         img = image.convert('RGB').resize((self.total_width, self.total_height),
                                            Image.Resampling.LANCZOS)
         pixels = img.load()
 
-        for y in range(self.total_height):
-            for x in range(self.total_width):
-                r, g, b = pixels[x, y]
-                color = 0
-                if r >= threshold: color |= 0b001
-                if g >= threshold: color |= 0b010
-                if b >= threshold: color |= 0b100
-                self.buffer[y][x] = color
+        if dither:
+            for y in range(self.total_height):
+                for x in range(self.total_width):
+                    r, g, b = pixels[x, y]
+                    dither_val = ((x % 2) * 32 + (y % 2) * 64) - 48
+                    r = max(0, min(255, r + dither_val))
+                    g = max(0, min(255, g + dither_val))
+                    b = max(0, min(255, b + dither_val))
+
+                    color = 0
+                    if r >= threshold: color |= 0b001
+                    if g >= threshold: color |= 0b010
+                    if b >= threshold: color |= 0b100
+                    self.buffer[y][x] = color
+        else:
+            for y in range(self.total_height):
+                for x in range(self.total_width):
+                    r, g, b = pixels[x, y]
+                    color = 0
+                    if r >= threshold: color |= 0b001
+                    if g >= threshold: color |= 0b010
+                    if b >= threshold: color |= 0b100
+                    self.buffer[y][x] = color
 
     def draw_text(self, x: int, y: int, text: str, color: int,
                   font: Optional[ImageFont.FreeTypeFont] = None):
@@ -301,7 +316,9 @@ class LEDSignArray:
 
     def send(self):
         """Send frames to all panels."""
-        for sign, x_off, y_off in self.panels:
+        import threading
+
+        def send_panel(sign, x_off, y_off):
             # Copy relevant portion to panel's buffer
             for y in range(LEDSign.HEIGHT):
                 for x in range(LEDSign.WIDTH):
@@ -310,6 +327,20 @@ class LEDSignArray:
                     if src_x < self.total_width and src_y < self.total_height:
                         sign.buffer[y][x] = self.buffer[src_y][src_x]
             sign.send()
+
+        if len(self.panels) == 1:
+            # Single panel, no threading needed
+            sign, x_off, y_off = self.panels[0]
+            send_panel(sign, x_off, y_off)
+        else:
+            # Send to all panels in parallel
+            threads = []
+            for sign, x_off, y_off in self.panels:
+                t = threading.Thread(target=send_panel, args=(sign, x_off, y_off))
+                t.start()
+                threads.append(t)
+            for t in threads:
+                t.join()
 
     def set_brightness(self, value: int):
         """Set brightness on all panels (0-255)."""

@@ -4,6 +4,7 @@ Fun demos for LED Sign
 
 Usage:
     python demos.py <ip> <demo_name>
+    python demos.py <ip1,ip2,...> <demo_name> [--layout=horizontal|vertical|grid]
 
 Demos:
     matrix    - Matrix rain effect
@@ -17,15 +18,22 @@ Demos:
     spectrum  - Fake audio spectrum
     pong      - Auto-playing pong
 
-Example:
+Examples:
     python demos.py 192.168.1.100 matrix
+    python demos.py 192.168.1.100,192.168.1.101 matrix --layout=horizontal
+    python demos.py 192.168.1.100,192.168.1.101,192.168.1.102,192.168.1.103 plasma --layout=grid
 """
 
 import sys
 import time
 import math
 import random
-from ledsign import LEDSign, BLACK, RED, GREEN, BLUE, YELLOW, CYAN, MAGENTA, WHITE
+import argparse
+import json
+import os
+from ledsign import LEDSign, LEDSignArray, BLACK, RED, GREEN, BLUE, YELLOW, CYAN, MAGENTA, WHITE
+
+DEFAULT_CONFIG = os.path.join(os.path.dirname(__file__), 'displays.json')
 
 try:
     from PIL import Image, ImageDraw, ImageFont
@@ -34,11 +42,89 @@ except ImportError:
     sys.exit(1)
 
 
+def load_config(config_path: str) -> dict:
+    """
+    Load display configuration from JSON file.
+
+    Config format:
+    {
+        "brightness": 128,
+        "displays": [
+            {"ip": "192.168.1.100", "x": 0, "y": 0},
+            {"ip": "192.168.1.101", "x": 64, "y": 0}
+        ]
+    }
+
+    Returns:
+        Dict with 'panels' list and 'brightness' value
+    """
+    with open(config_path, 'r') as f:
+        config = json.load(f)
+
+    panels = []
+    for display in config['displays']:
+        ip = display['ip']
+        x = display.get('x', 0)
+        y = display.get('y', 0)
+        panels.append((ip, x, y))
+
+    return {
+        'panels': panels,
+        'brightness': config.get('brightness', 128)
+    }
+
+
 class Demos:
-    def __init__(self, ip: str):
-        self.sign = LEDSign(ip)
-        self.width = LEDSign.WIDTH
-        self.height = LEDSign.HEIGHT
+    def __init__(self, panels: list = None, ips: list = None, layout: str = 'horizontal'):
+        """
+        Initialize demos with one or more displays.
+
+        Args:
+            panels: List of (ip, x_offset, y_offset) tuples from config
+            ips: List of IP addresses (alternative to panels)
+            layout: 'horizontal', 'vertical', or 'grid' (used with ips)
+        """
+        if panels is not None:
+            # Use explicit panel configuration
+            if len(panels) == 1 and panels[0][1] == 0 and panels[0][2] == 0:
+                # Single display at origin
+                self.sign = LEDSign(panels[0][0])
+                self.width = LEDSign.WIDTH
+                self.height = LEDSign.HEIGHT
+            else:
+                self.sign = LEDSignArray(panels)
+                self.width = self.sign.total_width
+                self.height = self.sign.total_height
+        elif ips is not None:
+            if len(ips) == 1:
+                # Single display
+                self.sign = LEDSign(ips[0])
+                self.width = LEDSign.WIDTH
+                self.height = LEDSign.HEIGHT
+            else:
+                # Multiple displays - calculate offsets based on layout
+                calc_panels = []
+                if layout == 'horizontal':
+                    for i, ip in enumerate(ips):
+                        calc_panels.append((ip, i * LEDSign.WIDTH, 0))
+                elif layout == 'vertical':
+                    for i, ip in enumerate(ips):
+                        calc_panels.append((ip, 0, i * LEDSign.HEIGHT))
+                elif layout == 'grid':
+                    cols = math.ceil(math.sqrt(len(ips)))
+                    for i, ip in enumerate(ips):
+                        x = (i % cols) * LEDSign.WIDTH
+                        y = (i // cols) * LEDSign.HEIGHT
+                        calc_panels.append((ip, x, y))
+                else:
+                    raise ValueError(f"Unknown layout: {layout}")
+
+                self.sign = LEDSignArray(calc_panels)
+                self.width = self.sign.total_width
+                self.height = self.sign.total_height
+        else:
+            raise ValueError("Must provide either panels or ips")
+
         self.running = True
 
     def run(self, demo_name: str):
@@ -217,10 +303,12 @@ class Demos:
 
     # ==================== STARFIELD ====================
     def starfield(self):
+        # Scale star count with display size
+        num_stars = max(30, (self.width * self.height) // 32)
         stars = [{'x': random.uniform(0, self.width),
                   'y': random.uniform(0, self.height),
                   'z': random.uniform(1, 10)}
-                 for _ in range(30)]
+                 for _ in range(num_stars)]
 
         while self.running:
             self.sign.clear()
@@ -457,14 +545,64 @@ class Demos:
 
 
 def main():
-    if len(sys.argv) < 3:
-        print(__doc__)
-        sys.exit(1)
+    parser = argparse.ArgumentParser(
+        description='LED Sign Demos',
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="""
+Demos:
+    matrix    - Matrix rain effect
+    fire      - Animated fire
+    plasma    - Plasma wave effect
+    life      - Conway's Game of Life
+    starfield - Flying through stars
+    wave      - Colorful sine waves
+    clock     - Animated clock
+    scroller  - Scrolling text
+    spectrum  - Fake audio spectrum
+    pong      - Auto-playing pong
 
-    ip = sys.argv[1]
-    demo = sys.argv[2].lower()
+Examples:
+    python demos.py matrix                              # Use displays.json config
+    python demos.py matrix --config=my_displays.json   # Use custom config
+    python demos.py matrix --ip=192.168.1.100          # Single display
+    python demos.py matrix --ip=192.168.1.100,192.168.1.101 --layout=horizontal
+        """
+    )
+    parser.add_argument('demo', help='Demo name to run')
+    parser.add_argument('--config', '-c', default=DEFAULT_CONFIG,
+                        help=f'Config file path (default: {DEFAULT_CONFIG})')
+    parser.add_argument('--ip', help='IP address(es), comma-separated (overrides config)')
+    parser.add_argument('--layout', choices=['horizontal', 'vertical', 'grid'],
+                        default='horizontal', help='Layout for multiple displays when using --ip')
 
-    d = Demos(ip)
+    args = parser.parse_args()
+    demo = args.demo.lower()
+
+    if args.ip:
+        # Use command-line IPs
+        ips = [ip.strip() for ip in args.ip.split(',')]
+        print(f"Initializing {len(ips)} display(s) from command line...")
+        d = Demos(ips=ips, layout=args.layout)
+    else:
+        # Use config file
+        if not os.path.exists(args.config):
+            print(f"Config file not found: {args.config}")
+            print("Create displays.json or use --ip to specify displays")
+            sys.exit(1)
+
+        config = load_config(args.config)
+        print(f"Loaded {len(config['panels'])} display(s) from {args.config}")
+        d = Demos(panels=config['panels'])
+
+        # Set brightness from config
+        brightness = config['brightness']
+        if hasattr(d.sign, 'set_brightness'):
+            d.sign.set_brightness(brightness)
+        else:
+            d.sign.brightness = brightness
+        print(f"Brightness: {brightness}")
+
+    print(f"Display size: {d.width}x{d.height}")
     d.run(demo)
 
 

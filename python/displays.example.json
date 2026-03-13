@@ -1,0 +1,16 @@
+{
+    "_comment": "Example display configurations for LED Sign",
+
+    "_example_single": "Single 64x16 display",
+    "_example_horizontal": "Two displays side by side (128x16 total)",
+    "_example_vertical": "Two displays stacked (64x32 total)",
+    "_example_grid": "2x2 grid of displays (128x32 total)",
+
+    "brightness": 128,
+    "displays": [
+        {"ip": "192.168.1.100", "x": 0, "y": 0},
+        {"ip": "192.168.1.101", "x": 64, "y": 0},
+        {"ip": "192.168.1.102", "x": 0, "y": 16},
+        {"ip": "192.168.1.103", "x": 64, "y": 16}
+    ]
+}
