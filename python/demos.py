@@ -1,27 +1,28 @@
 #!/usr/bin/env python3
 """
-Fun demos for LED Sign
+Fun demos for LED Sign (5-level brightness - 125 colors)
 
 Usage:
-    python demos.py <ip> <demo_name>
-    python demos.py <ip1,ip2,...> <demo_name> [--layout=horizontal|vertical|grid]
+    python demos.py <demo_name>
+    python demos.py <demo_name> --ip=<ip1,ip2,...> [--layout=horizontal|vertical|grid]
 
 Demos:
-    matrix    - Matrix rain effect
-    fire      - Animated fire
+    matrix    - Matrix rain effect with smooth fading
+    fire      - Animated fire with color gradients
     plasma    - Plasma wave effect
     life      - Conway's Game of Life
-    starfield - Flying through stars
+    starfield - Flying through stars with depth
     wave      - Colorful sine waves
     clock     - Animated clock
     scroller  - Scrolling text
-    spectrum  - Fake audio spectrum
+    spectrum  - Fake audio spectrum with smooth bars
     pong      - Auto-playing pong
+    gradient  - Color gradient test pattern
 
 Examples:
-    python demos.py 192.168.1.100 matrix
-    python demos.py 192.168.1.100,192.168.1.101 matrix --layout=horizontal
-    python demos.py 192.168.1.100,192.168.1.101,192.168.1.102,192.168.1.103 plasma --layout=grid
+    python demos.py matrix
+    python demos.py matrix --ip=192.168.1.100
+    python demos.py plasma --ip=192.168.1.100,192.168.1.101 --layout=horizontal
 """
 
 import sys
@@ -139,6 +140,7 @@ class Demos:
             'scroller': self.scroller,
             'spectrum': self.spectrum,
             'pong': self.pong,
+            'gradient': self.gradient_test,
         }
 
         if demo_name not in demos:
@@ -155,81 +157,96 @@ class Demos:
             self.sign.send()
             self.sign.close()
 
-    # ==================== MATRIX RAIN ====================
+    # ==================== MATRIX RAIN (5-level smooth fading) ====================
     def matrix_rain(self):
         columns = [{'y': random.randint(-self.height, 0),
                     'speed': random.uniform(0.3, 1.0),
-                    'length': random.randint(3, 8)}
+                    'length': random.randint(4, 10)}
                    for _ in range(self.width)]
 
         while self.running:
             self.sign.clear()
 
             for x, col in enumerate(columns):
-                # Draw the trail
                 head_y = int(col['y'])
                 for i in range(col['length']):
                     y = head_y - i
                     if 0 <= y < self.height:
-                        # Head is bright, tail fades
+                        # Smooth gradient from head to tail
+                        progress = i / col['length']
                         if i == 0:
-                            self.sign.set_pixel(x, y, WHITE)
-                        elif i < 2:
-                            self.sign.set_pixel(x, y, GREEN)
+                            # Head is bright white
+                            self.sign.set_pixel(x, y, (4, 4, 4))
                         else:
-                            self.sign.set_pixel(x, y, GREEN)
+                            # Fade from bright green to dark green
+                            green = int(4 * (1 - progress * 0.8))
+                            self.sign.set_pixel(x, y, (0, green, 0))
 
-                # Move column down
                 col['y'] += col['speed']
 
-                # Reset when off screen
                 if col['y'] - col['length'] > self.height:
                     col['y'] = random.randint(-10, -1)
                     col['speed'] = random.uniform(0.3, 1.0)
-                    col['length'] = random.randint(3, 8)
+                    col['length'] = random.randint(4, 10)
 
             self.sign.send()
             time.sleep(0.05)
 
-    # ==================== FIRE ====================
+    # ==================== FIRE (5-level smooth gradients) ====================
     def fire(self):
-        # Fire buffer (heat values)
+        # Fire buffer (heat values 0-255)
         heat = [[0] * self.width for _ in range(self.height)]
 
         while self.running:
             # Cool down
             for y in range(self.height):
                 for x in range(self.width):
-                    cooling = random.randint(0, 3)
+                    cooling = random.randint(0, 4)
                     heat[y][x] = max(0, heat[y][x] - cooling)
 
-            # Heat rises
+            # Heat rises with spreading
             for y in range(self.height - 1, 0, -1):
                 for x in range(self.width):
                     heat[y][x] = (heat[y-1][(x-1) % self.width] +
-                                  heat[y-1][x] +
-                                  heat[y-1][(x+1) % self.width]) // 3
+                                  heat[y-1][x] * 2 +
+                                  heat[y-1][(x+1) % self.width]) // 4
 
             # Random sparks at bottom
             for x in range(self.width):
-                if random.random() < 0.4:
-                    heat[0][x] = min(255, heat[0][x] + random.randint(100, 200))
+                if random.random() < 0.5:
+                    heat[0][x] = min(255, heat[0][x] + random.randint(80, 200))
 
-            # Render
+            # Render with smooth color gradient
             self.sign.clear()
             for y in range(self.height):
                 for x in range(self.width):
                     h = heat[y][x]
-                    # Map heat to color
-                    if h > 180:
-                        self.sign.set_pixel(x, self.height - 1 - y, YELLOW)
-                    elif h > 100:
-                        self.sign.set_pixel(x, self.height - 1 - y, RED)
-                    elif h > 50:
-                        self.sign.set_pixel(x, self.height - 1 - y, RED)
+                    # Map heat to 5-level fire palette
+                    if h > 0:
+                        if h > 200:
+                            # White/yellow core
+                            r = 4
+                            g = min(4, 3 + (h - 200) // 55)
+                            b = max(0, (h - 230) // 25)
+                        elif h > 120:
+                            # Yellow/orange
+                            r = 4
+                            g = (h - 120) // 20  # 0-4
+                            b = 0
+                        elif h > 40:
+                            # Red/orange
+                            r = 2 + (h - 40) // 40  # 2-4
+                            g = max(0, (h - 80) // 40)
+                            b = 0
+                        else:
+                            # Dark red
+                            r = h // 20  # 0-2
+                            g = 0
+                            b = 0
+                        self.sign.set_pixel(x, self.height - 1 - y, (r, g, b))
 
             self.sign.send()
-            time.sleep(0.05)
+            time.sleep(0.04)
 
     # ==================== PLASMA ====================
     def plasma(self):
@@ -301,45 +318,55 @@ class Demos:
 
             time.sleep(0.1)
 
-    # ==================== STARFIELD ====================
+    # ==================== STARFIELD (5-level smooth depth) ====================
     def starfield(self):
         # Scale star count with display size
-        num_stars = max(30, (self.width * self.height) // 32)
+        num_stars = max(40, (self.width * self.height) // 24)
         stars = [{'x': random.uniform(0, self.width),
                   'y': random.uniform(0, self.height),
-                  'z': random.uniform(1, 10)}
+                  'z': random.uniform(1, 12)}
                  for _ in range(num_stars)]
 
         while self.running:
             self.sign.clear()
 
             for star in stars:
-                # Project 3D to 2D
                 px = int(star['x'])
                 py = int(star['y'])
 
                 if 0 <= px < self.width and 0 <= py < self.height:
-                    # Brightness based on distance
-                    if star['z'] < 3:
-                        self.sign.set_pixel(px, py, WHITE)
-                    elif star['z'] < 6:
-                        self.sign.set_pixel(px, py, CYAN)
+                    # Smooth brightness based on depth (closer = brighter)
+                    z = star['z']
+                    if z < 2:
+                        # Very close - bright white
+                        self.sign.set_pixel(px, py, (4, 4, 4))
+                    elif z < 5:
+                        # Medium - cyan/white gradient
+                        brightness = int(4 - (z - 2) * 0.5)
+                        self.sign.set_pixel(px, py, (max(0, brightness - 1), brightness, brightness))
+                    elif z < 8:
+                        # Far - blue tint
+                        brightness = int(3 - (z - 5) * 0.5)
+                        self.sign.set_pixel(px, py, (0, brightness // 2, brightness))
                     else:
-                        self.sign.set_pixel(px, py, BLUE)
+                        # Very far - dim blue
+                        brightness = max(1, int(2 - (z - 8) * 0.5))
+                        self.sign.set_pixel(px, py, (0, 0, brightness))
 
                 # Move star toward viewer
-                star['z'] -= 0.2
-                star['x'] += (star['x'] - self.width / 2) * 0.02
-                star['y'] += (star['y'] - self.height / 2) * 0.02
+                star['z'] -= 0.15
+                speed = 0.03 * (12 - star['z']) / 12  # Faster when closer
+                star['x'] += (star['x'] - self.width / 2) * speed
+                star['y'] += (star['y'] - self.height / 2) * speed
 
-                # Reset if too close
+                # Reset if too close or off screen
                 if star['z'] <= 0 or not (0 <= star['x'] < self.width and 0 <= star['y'] < self.height):
-                    star['x'] = self.width / 2 + random.uniform(-5, 5)
-                    star['y'] = self.height / 2 + random.uniform(-3, 3)
-                    star['z'] = 10
+                    star['x'] = self.width / 2 + random.uniform(-8, 8)
+                    star['y'] = self.height / 2 + random.uniform(-4, 4)
+                    star['z'] = 12
 
             self.sign.send()
-            time.sleep(0.05)
+            time.sleep(0.04)
 
     # ==================== WAVE ====================
     def wave(self):
@@ -441,43 +468,74 @@ class Demos:
 
             time.sleep(0.03)
 
-    # ==================== SPECTRUM ====================
+    # ==================== SPECTRUM (5-level smooth bars) ====================
     def spectrum(self):
-        # Fake audio spectrum analyzer
+        # Fake audio spectrum analyzer with smooth colors
         num_bars = 16
         bar_width = self.width // num_bars
-        levels = [0] * num_bars
-        targets = [0] * num_bars
+        levels = [0.0] * num_bars
+        targets = [0.0] * num_bars
+        peak_levels = [0.0] * num_bars  # Peak hold indicators
 
         while self.running:
-            # Random target levels
+            # Random target levels with some patterns
             for i in range(num_bars):
                 if random.random() < 0.3:
-                    targets[i] = random.randint(2, self.height)
+                    # Bass and treble bias
+                    if i < 4 or i > 12:
+                        targets[i] = random.uniform(4, self.height)
+                    else:
+                        targets[i] = random.uniform(2, self.height - 2)
 
-                # Smooth movement
+                # Smooth movement (faster up, slower down)
                 if levels[i] < targets[i]:
-                    levels[i] += 1
-                elif levels[i] > targets[i]:
-                    levels[i] -= 1
+                    levels[i] += 0.8
+                else:
+                    levels[i] -= 0.3
+
+                levels[i] = max(0, levels[i])
+
+                # Update peak hold
+                if levels[i] > peak_levels[i]:
+                    peak_levels[i] = levels[i]
+                else:
+                    peak_levels[i] -= 0.1
+                peak_levels[i] = max(0, peak_levels[i])
 
             # Render bars
             self.sign.clear()
             for i in range(num_bars):
                 x_start = i * bar_width
-                for y in range(levels[i]):
+                bar_level = int(levels[i])
+                peak = int(peak_levels[i])
+
+                for y in range(bar_level):
+                    # Smooth vertical color gradient
+                    progress = y / self.height
+                    if progress > 0.8:
+                        # Red zone
+                        r, g, b = 4, int((1 - progress) * 5), 0
+                    elif progress > 0.5:
+                        # Yellow/orange zone
+                        r = 4
+                        g = int(2 + (0.8 - progress) * 7)
+                        b = 0
+                    else:
+                        # Green zone
+                        r = int(progress * 3)
+                        g = 3 + int(progress * 2)
+                        b = 0
+
                     for x in range(x_start, x_start + bar_width - 1):
-                        # Color gradient
-                        if y > self.height - 3:
-                            color = RED
-                        elif y > self.height - 6:
-                            color = YELLOW
-                        else:
-                            color = GREEN
-                        self.sign.set_pixel(x, self.height - 1 - y, color)
+                        self.sign.set_pixel(x, self.height - 1 - y, (r, g, b))
+
+                # Peak hold indicator
+                if peak > bar_level and peak < self.height:
+                    for x in range(x_start, x_start + bar_width - 1):
+                        self.sign.set_pixel(x, self.height - 1 - peak, (4, 4, 4))
 
             self.sign.send()
-            time.sleep(0.05)
+            time.sleep(0.04)
 
     # ==================== PONG ====================
     def pong(self):
@@ -542,6 +600,108 @@ class Demos:
 
             self.sign.send()
             time.sleep(0.03)
+
+    # ==================== GRADIENT TEST ====================
+    def gradient_test(self):
+        """Test pattern showing 5-level color gradients."""
+        mode = 0
+        mode_time = 0
+        mode_duration = 5.0  # Seconds per mode
+
+        while self.running:
+            self.sign.clear()
+            mode_time += 0.03
+
+            if mode_time > mode_duration:
+                mode = (mode + 1) % 5
+                mode_time = 0
+                print(f"Gradient mode: {['RGB Bars', 'Diagonal Rainbow', 'Radial', 'Brightness Ramp', 'Color Cycle'][mode]}")
+
+            if mode == 0:
+                # RGB gradient bars
+                bar_width = self.width // 4
+                for y in range(self.height):
+                    for x in range(self.width):
+                        if x < bar_width:
+                            # Red gradient
+                            level = (x * 5) // bar_width
+                            self.sign.set_pixel(x, y, (level, 0, 0))
+                        elif x < bar_width * 2:
+                            # Green gradient
+                            level = ((x - bar_width) * 5) // bar_width
+                            self.sign.set_pixel(x, y, (0, level, 0))
+                        elif x < bar_width * 3:
+                            # Blue gradient
+                            level = ((x - bar_width * 2) * 5) // bar_width
+                            self.sign.set_pixel(x, y, (0, 0, level))
+                        else:
+                            # White gradient
+                            level = ((x - bar_width * 3) * 5) // bar_width
+                            self.sign.set_pixel(x, y, (level, level, level))
+
+            elif mode == 1:
+                # Diagonal rainbow
+                t = mode_time * 2
+                for y in range(self.height):
+                    for x in range(self.width):
+                        hue = (x + y + t * 10) % 48
+                        r, g, b = self._hue_to_rgb(hue / 48)
+                        self.sign.set_pixel(x, y, (r, g, b))
+
+            elif mode == 2:
+                # Radial gradient from center
+                cx, cy = self.width / 2, self.height / 2
+                max_dist = math.sqrt(cx*cx + cy*cy)
+                t = mode_time * 3
+                for y in range(self.height):
+                    for x in range(self.width):
+                        dist = math.sqrt((x - cx)**2 + (y - cy)**2)
+                        hue = (dist / max_dist + t * 0.2) % 1.0
+                        r, g, b = self._hue_to_rgb(hue)
+                        # Fade at edges
+                        brightness = 1.0 - (dist / max_dist) * 0.5
+                        self.sign.set_pixel(x, y, (
+                            int(r * brightness),
+                            int(g * brightness),
+                            int(b * brightness)
+                        ))
+
+            elif mode == 3:
+                # All 5 brightness levels
+                for y in range(self.height):
+                    for x in range(self.width):
+                        level = (x * 5) // self.width
+                        level = min(4, level)
+                        self.sign.set_pixel(x, y, (level, level, level))
+
+            elif mode == 4:
+                # Smooth color cycle
+                t = mode_time
+                for y in range(self.height):
+                    for x in range(self.width):
+                        hue = (t * 0.5 + x * 0.02 + y * 0.05) % 1.0
+                        r, g, b = self._hue_to_rgb(hue)
+                        self.sign.set_pixel(x, y, (r, g, b))
+
+            self.sign.send()
+            time.sleep(0.03)
+
+    def _hue_to_rgb(self, hue: float) -> tuple:
+        """Convert hue (0-1) to RGB (0-4 per channel)."""
+        hue = hue % 1.0
+        if hue < 1/6:
+            r, g, b = 4, int(hue * 6 * 4), 0
+        elif hue < 2/6:
+            r, g, b = int((2/6 - hue) * 6 * 4), 4, 0
+        elif hue < 3/6:
+            r, g, b = 0, 4, int((hue - 2/6) * 6 * 4)
+        elif hue < 4/6:
+            r, g, b = 0, int((4/6 - hue) * 6 * 4), 4
+        elif hue < 5/6:
+            r, g, b = int((hue - 4/6) * 6 * 4), 0, 4
+        else:
+            r, g, b = 4, 0, int((1 - hue) * 6 * 4)
+        return (min(4, max(0, r)), min(4, max(0, g)), min(4, max(0, b)))
 
 
 def main():

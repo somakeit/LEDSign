@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """
-Snake Game for LED Sign
+Snake Game for LED Sign (4-bit color version)
 
-Classic snake game playable on the LED sign display.
+Classic snake game with smooth color gradients and effects.
 
 Controls:
     W / Up Arrow    - Move up
@@ -24,11 +24,10 @@ import random
 import argparse
 import json
 import os
-import threading
 from collections import deque
 from dataclasses import dataclass
 from typing import Tuple, Optional
-from ledsign import LEDSign, LEDSignArray, BLACK, RED, GREEN, YELLOW, CYAN, WHITE
+from ledsign import LEDSign, LEDSignArray, Color, BLACK, WHITE, RED, GREEN, YELLOW, CYAN
 
 DEFAULT_CONFIG = os.path.join(os.path.dirname(__file__), 'displays.json')
 
@@ -40,15 +39,12 @@ if sys.platform == 'win32':
         """Get a key press (non-blocking) on Windows."""
         if msvcrt.kbhit():
             key = msvcrt.getch()
-            # Handle arrow keys (they come as two bytes: 0xe0 or 0x00 followed by code)
             if key in (b'\xe0', b'\x00'):
                 key = msvcrt.getch()
                 arrow_map = {b'H': 'UP', b'P': 'DOWN', b'K': 'LEFT', b'M': 'RIGHT'}
                 return arrow_map.get(key)
-            # Handle escape
             if key == b'\x1b':
                 return 'ESC'
-            # Handle regular keys
             try:
                 return key.decode('utf-8').upper()
             except:
@@ -75,7 +71,6 @@ else:
         """Get a key press (non-blocking) on Unix."""
         if select.select([sys.stdin], [], [], 0)[0]:
             key = sys.stdin.read(1)
-            # Handle escape sequences (arrow keys)
             if key == '\x1b':
                 if select.select([sys.stdin], [], [], 0.1)[0]:
                     key += sys.stdin.read(2)
@@ -100,9 +95,8 @@ class Point:
 
 
 class SnakeGame:
-    """Snake game for LED sign."""
+    """Snake game with 4-bit color effects."""
 
-    # Direction vectors
     UP = (0, -1)
     DOWN = (0, 1)
     LEFT = (-1, 0)
@@ -151,7 +145,6 @@ class SnakeGame:
 
     def reset_game(self):
         """Reset the game state."""
-        # Snake starts in the middle, moving right
         start_x = self.width // 2
         start_y = self.height // 2
         self.snake = deque([
@@ -164,7 +157,8 @@ class SnakeGame:
         self.food = self._spawn_food()
         self.score = 0
         self.game_over = False
-        self.speed = 0.15  # Seconds per move
+        self.speed = 0.15
+        self.animation_time = 0
 
     def _spawn_food(self) -> Point:
         """Spawn food at a random location not on the snake."""
@@ -176,87 +170,97 @@ class SnakeGame:
             if (x, y) not in snake_positions:
                 return Point(x, y)
             attempts += 1
-        # Fallback: find any empty spot
         for x in range(self.width):
             for y in range(self.height):
                 if (x, y) not in snake_positions:
                     return Point(x, y)
-        return Point(0, 0)  # No space left (you won!)
+        return Point(0, 0)
 
     def _move_snake(self) -> bool:
-        """
-        Move the snake one step.
-        Returns True if alive, False if dead.
-        """
-        # Apply direction change
+        """Move the snake one step. Returns True if alive."""
         self.direction = self.next_direction
 
-        # Calculate new head position
         head = self.snake[0]
         new_head = Point(
             head.x + self.direction[0],
             head.y + self.direction[1]
         )
 
-        # Check wall collision
+        # Wall collision
         if (new_head.x < 0 or new_head.x >= self.width or
             new_head.y < 0 or new_head.y >= self.height):
             return False
 
-        # Check self collision (excluding tail which will move)
+        # Self collision
         for i, segment in enumerate(self.snake):
             if i == len(self.snake) - 1:
-                continue  # Tail will move out of the way
+                continue
             if new_head.x == segment.x and new_head.y == segment.y:
                 return False
 
-        # Move snake
         self.snake.appendleft(new_head)
 
-        # Check food collision
+        # Food collision
         if new_head.x == self.food.x and new_head.y == self.food.y:
-            # Eat food - don't remove tail (snake grows)
             self.score += 10
             self.food = self._spawn_food()
-            # Speed up slightly
             self.speed = max(0.05, self.speed - 0.002)
         else:
-            # Remove tail
             self.snake.pop()
 
         return True
 
     def _render(self):
-        """Render the game to the display."""
+        """Render the game with smooth color effects."""
         self.sign.clear()
+        self.animation_time += 0.1
 
-        # Draw food (blinking)
-        if int(time.time() * 4) % 2 == 0:
-            self.sign.set_pixel(self.food.x, self.food.y, RED)
-        else:
-            self.sign.set_pixel(self.food.x, self.food.y, YELLOW)
+        # Draw food with pulsing effect (5 levels: 0-4)
+        pulse = (math.sin(self.animation_time * 4) + 1) / 2  # 0 to 1
+        food_brightness = int(2 + pulse * 2)  # 2 to 4
 
-        # Draw snake
+        # Draw food glow (dim surrounding pixels)
+        for dx in [-1, 0, 1]:
+            for dy in [-1, 0, 1]:
+                gx, gy = self.food.x + dx, self.food.y + dy
+                if 0 <= gx < self.width and 0 <= gy < self.height:
+                    if dx == 0 and dy == 0:
+                        # Food center - bright red/yellow
+                        self.sign.set_pixel(gx, gy, (food_brightness, int(food_brightness * 0.5), 0))
+                    else:
+                        # Glow - dim orange
+                        glow = int(pulse * 1)
+                        self.sign.set_pixel(gx, gy, (glow, 0, 0))
+
+        # Draw snake with gradient from head to tail
+        snake_len = len(self.snake)
         for i, segment in enumerate(self.snake):
+            # Calculate brightness based on position (head=brightest, tail=dimmest)
+            progress = i / max(1, snake_len - 1)  # 0 at head, 1 at tail
+
             if i == 0:
-                # Head is bright
-                self.sign.set_pixel(segment.x, segment.y, WHITE)
+                # Head - bright white
+                self.sign.set_pixel(segment.x, segment.y, (4, 4, 4))
             else:
-                # Body is green
-                self.sign.set_pixel(segment.x, segment.y, GREEN)
+                # Body gradient: bright green -> dark green (4 to 1)
+                green = int(4 - progress * 3)  # 4 to 1
+                blue = int(2 - progress * 2)   # 2 to 0
+                self.sign.set_pixel(segment.x, segment.y, (0, max(1, green), blue))
 
         self.sign.send()
 
     def _render_game_over(self):
-        """Render game over screen."""
+        """Render game over with death animation."""
         self.sign.clear()
+        self.animation_time += 0.15
 
-        # Flash the snake red
-        flash = int(time.time() * 2) % 2 == 0
-        color = RED if flash else BLACK
-
-        for segment in self.snake:
-            self.sign.set_pixel(segment.x, segment.y, color)
+        # Snake fades to red and dims (5 levels: 0-4)
+        for i, segment in enumerate(self.snake):
+            # Ripple effect from head
+            delay = i * 0.3
+            segment_fade = abs(math.sin(self.animation_time * 2 - delay))
+            seg_brightness = int(segment_fade * 4)  # 0 to 4
+            self.sign.set_pixel(segment.x, segment.y, (seg_brightness, 0, 0))
 
         self.sign.send()
 
@@ -275,7 +279,6 @@ class SnakeGame:
                 self.reset_game()
             return
 
-        # Direction changes (can't reverse)
         if key in ('W', 'UP') and self.direction != self.DOWN:
             self.next_direction = self.UP
         elif key in ('S', 'DOWN') and self.direction != self.UP:
@@ -288,7 +291,7 @@ class SnakeGame:
     def run(self):
         """Run the game loop."""
         print("=" * 50)
-        print("         SNAKE GAME FOR LED SIGN")
+        print("     SNAKE GAME (4-bit Color Edition)")
         print("=" * 50)
         print()
         print("Controls:")
@@ -300,11 +303,11 @@ class SnakeGame:
         print("  R               - Restart after game over")
         print()
         print(f"Display size: {self.width}x{self.height}")
+        print(f"Color depth: 4-bit (4096 colors)")
         print()
         print("Starting game... Press Q to quit")
         print()
 
-        # Setup terminal for Unix
         if sys.platform != 'win32':
             _setup_terminal()
 
@@ -312,11 +315,9 @@ class SnakeGame:
 
         try:
             while self.running:
-                # Handle input
                 self.handle_input()
 
                 if not self.game_over:
-                    # Move snake at regular intervals
                     now = time.time()
                     if now - last_move >= self.speed:
                         alive = self._move_snake()
@@ -330,17 +331,14 @@ class SnakeGame:
                 else:
                     self._render_game_over()
 
-                # Small sleep to prevent CPU spinning
-                time.sleep(0.016)  # ~60 FPS input polling
+                time.sleep(0.016)
 
         except KeyboardInterrupt:
             print("\nQuitting...")
         finally:
-            # Restore terminal on Unix
             if sys.platform != 'win32':
                 _restore_terminal()
 
-            # Clear display
             self.sign.clear()
             self.sign.send()
             if hasattr(self.sign, 'close'):
@@ -381,15 +379,14 @@ Controls:
     R               - Restart after game over
 
 Examples:
-    python snake.py                              # Use displays.json config
-    python snake.py --config=my_displays.json    # Use custom config
-    python snake.py --ip=192.168.1.100           # Single display
+    python snake.py
+    python snake.py --ip=192.168.1.100
     python snake.py --ip=192.168.1.100,192.168.1.101 --layout=horizontal
         """
     )
     parser.add_argument('--config', '-c', default=DEFAULT_CONFIG,
                         help=f'Config file path (default: {DEFAULT_CONFIG})')
-    parser.add_argument('--ip', help='IP address(es), comma-separated (overrides config)')
+    parser.add_argument('--ip', help='IP address(es), comma-separated')
     parser.add_argument('--layout', choices=['horizontal', 'vertical', 'grid'],
                         default='horizontal', help='Layout for multiple displays')
 
@@ -397,7 +394,7 @@ Examples:
 
     if args.ip:
         ips = [ip.strip() for ip in args.ip.split(',')]
-        print(f"Initializing {len(ips)} display(s) from command line...")
+        print(f"Initializing {len(ips)} display(s)...")
         game = SnakeGame(ips=ips, layout=args.layout)
     else:
         if not os.path.exists(args.config):

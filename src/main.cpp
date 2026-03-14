@@ -1,36 +1,23 @@
 /**
- * ESP32 LED Sign Driver - Network Controlled
- * For London Hackspace LED Tiles V2 (MBI5034-based)
- * 64x16 RGB panel with 1/4 scan
- *
- * Receives frames over UDP from a central controller (e.g., Raspberry Pi)
- * Frame format: 4-byte header + 384 bytes packed pixel data (3 bits per pixel)
+ * ESP32 LED Sign Driver
+ * 64x16 RGB panel, 5 brightness levels, UDP control
  */
 
 #include <Arduino.h>
 #include <WiFi.h>
 #include <WiFiUdp.h>
-#include <ArduinoOTA.h>
 
-// Version compatibility
-#ifndef ESP_ARDUINO_VERSION_MAJOR
-    #define ESP_ARDUINO_VERSION_MAJOR 2
-#endif
-
-// ============== Configuration ==============
-
-// WiFi credentials - CHANGE THESE
-// Note: If password has special chars, try escaping or use a char array
+// WiFi credentials
 const char WIFI_SSID[] = "";
 const char WIFI_PASS[] = "";
 
-// UDP port to listen on
 const uint16_t UDP_PORT = 5000;
 
 // Panel configuration
 #define PANEL_WIDTH  64
 #define PANEL_HEIGHT 16
 #define NUM_BANKS    4
+#define NUM_LEVELS   4
 
 // Pin definitions
 #if CONFIG_IDF_TARGET_ESP32C3
@@ -51,48 +38,46 @@ const uint16_t UDP_PORT = 5000;
     #define PIN_A1   18
 #endif
 
-// ============== Frame Buffer (Double Buffered) ==============
-
-// Two frame buffers for smooth display
+// Double-buffered frame data
 uint8_t frameR[2][PANEL_HEIGHT][PANEL_WIDTH];
 uint8_t frameG[2][PANEL_HEIGHT][PANEL_WIDTH];
 uint8_t frameB[2][PANEL_HEIGHT][PANEL_WIDTH];
+uint8_t serialDataD1[2][NUM_LEVELS][NUM_BANKS][48];
+uint8_t serialDataD2[2][NUM_LEVELS][NUM_BANKS][48];
 
-// Serial data buffers (double buffered)
-uint8_t serialDataD1[2][NUM_BANKS][48];
-uint8_t serialDataD2[2][NUM_BANKS][48];
+volatile uint8_t displayBuffer = 0;
+uint8_t writeBuffer = 1;
 
-// Buffer indices
-volatile uint8_t displayBuffer = 0;  // Buffer being displayed (read by ISR)
-uint8_t writeBuffer = 1;             // Buffer being written to (by network)
-
-// ============== Network ==============
-
+// Network
 WiFiUDP udp;
-uint8_t packetBuffer[512];  // Max packet size
-uint32_t lastFrameNum = 0;
-uint32_t framesReceived = 0;
+uint8_t packetBuffer[1100];
 
-// ============== Display Refresh ==============
+// Sync mode
+bool syncMode = false;
+bool frameReady = false;
 
+// Display state
 volatile uint8_t currentBank = 0;
-volatile uint8_t brightness = 128;  // 0-255, controls OE duty cycle
+volatile uint8_t currentLevel = 0;
+volatile uint8_t brightness = 255;
+volatile uint16_t levelTimings[NUM_LEVELS] = {120, 150, 220, 500};
 hw_timer_t *refreshTimer = NULL;
+portMUX_TYPE timerMux = portMUX_INITIALIZER_UNLOCKED;
 
-#if ESP_ARDUINO_VERSION_MAJOR >= 3
-    static portMUX_TYPE timerMux = portMUX_INITIALIZER_UNLOCKED;
-#else
-    portMUX_TYPE timerMux = portMUX_INITIALIZER_UNLOCKED;
-#endif
+// Idle timeout
+unsigned long lastFrameTime = 0;
+bool showingIP = true;
 
 // Fast GPIO
-#define GPIO_SET(pin)   digitalWrite(pin, HIGH)
-#define GPIO_CLR(pin)   digitalWrite(pin, LOW)
-#define GPIO_WRITE(pin, val) digitalWrite(pin, val)
+#if CONFIG_IDF_TARGET_ESP32C3
+    #include "soc/gpio_reg.h"
+    #define GPIO_SET(pin)   GPIO.out_w1ts.val = (1 << pin)
+    #define GPIO_CLR(pin)   GPIO.out_w1tc.val = (1 << pin)
+#else
+    #define GPIO_SET(pin)   digitalWrite(pin, HIGH)
+    #define GPIO_CLR(pin)   digitalWrite(pin, LOW)
+#endif
 
-// ============== Buffer Management ==============
-
-// Swap display and write buffers (call after frame is complete)
 void swapBuffers() {
     portENTER_CRITICAL(&timerMux);
     displayBuffer = writeBuffer;
@@ -100,142 +85,141 @@ void swapBuffers() {
     portEXIT_CRITICAL(&timerMux);
 }
 
-// ============== Frame Conversion ==============
-
 void convertFrameToSerial() {
     uint8_t buf = writeBuffer;
 
-    for (int bank = 0; bank < NUM_BANKS; bank++) {
-        memset(serialDataD1[buf][bank], 0, 48);
-        memset(serialDataD2[buf][bank], 0, 48);
+    for (int level = 0; level < NUM_LEVELS; level++) {
+        uint8_t threshold = level + 1;
 
-        int rowD1_a = bank;
-        int rowD1_b = bank + 4;
-        int rowD2_a = bank + 8;
-        int rowD2_b = bank + 12;
+        for (int bank = 0; bank < NUM_BANKS; bank++) {
+            memset(serialDataD1[buf][level][bank], 0, 48);
+            memset(serialDataD2[buf][level][bank], 0, 48);
 
-        for (int group = 0; group < 8; group++) {
-            int startX = group * 8;
-            int bitOffset = group * 48;
+            int rowD1_a = bank, rowD1_b = bank + 4;
+            int rowD2_a = bank + 8, rowD2_b = bank + 12;
 
-            // Blue - Row A
-            for (int i = 0; i < 8; i++) {
-                int bitIndex = bitOffset + i;
-                int byteIdx = bitIndex / 8;
-                int bitPos = 7 - (bitIndex % 8);
-                if (frameB[buf][rowD1_a][startX + i] & 1) serialDataD1[buf][bank][byteIdx] |= (1 << bitPos);
-                if (frameB[buf][rowD2_a][startX + i] & 1) serialDataD2[buf][bank][byteIdx] |= (1 << bitPos);
-            }
+            for (int group = 0; group < 8; group++) {
+                int startX = group * 8;
+                int bitOffset = group * 48;
 
-            // Blue - Row B
-            for (int i = 0; i < 8; i++) {
-                int bitIndex = bitOffset + 8 + i;
-                int byteIdx = bitIndex / 8;
-                int bitPos = 7 - (bitIndex % 8);
-                if (frameB[buf][rowD1_b][startX + i] & 1) serialDataD1[buf][bank][byteIdx] |= (1 << bitPos);
-                if (frameB[buf][rowD2_b][startX + i] & 1) serialDataD2[buf][bank][byteIdx] |= (1 << bitPos);
-            }
+                for (int i = 0; i < 8; i++) {
+                    int byteIdx, bitPos;
 
-            // Green - Row A
-            for (int i = 0; i < 8; i++) {
-                int bitIndex = bitOffset + 16 + i;
-                int byteIdx = bitIndex / 8;
-                int bitPos = 7 - (bitIndex % 8);
-                if (frameG[buf][rowD1_a][startX + i] & 1) serialDataD1[buf][bank][byteIdx] |= (1 << bitPos);
-                if (frameG[buf][rowD2_a][startX + i] & 1) serialDataD2[buf][bank][byteIdx] |= (1 << bitPos);
-            }
+                    // Blue A
+                    byteIdx = (bitOffset + i) / 8;
+                    bitPos = 7 - ((bitOffset + i) % 8);
+                    if (frameB[buf][rowD1_a][startX + i] >= threshold)
+                        serialDataD1[buf][level][bank][byteIdx] |= (1 << bitPos);
+                    if (frameB[buf][rowD2_a][startX + i] >= threshold)
+                        serialDataD2[buf][level][bank][byteIdx] |= (1 << bitPos);
 
-            // Green - Row B
-            for (int i = 0; i < 8; i++) {
-                int bitIndex = bitOffset + 24 + i;
-                int byteIdx = bitIndex / 8;
-                int bitPos = 7 - (bitIndex % 8);
-                if (frameG[buf][rowD1_b][startX + i] & 1) serialDataD1[buf][bank][byteIdx] |= (1 << bitPos);
-                if (frameG[buf][rowD2_b][startX + i] & 1) serialDataD2[buf][bank][byteIdx] |= (1 << bitPos);
-            }
+                    // Blue B
+                    byteIdx = (bitOffset + 8 + i) / 8;
+                    bitPos = 7 - ((bitOffset + 8 + i) % 8);
+                    if (frameB[buf][rowD1_b][startX + i] >= threshold)
+                        serialDataD1[buf][level][bank][byteIdx] |= (1 << bitPos);
+                    if (frameB[buf][rowD2_b][startX + i] >= threshold)
+                        serialDataD2[buf][level][bank][byteIdx] |= (1 << bitPos);
 
-            // Red - Row A
-            for (int i = 0; i < 8; i++) {
-                int bitIndex = bitOffset + 32 + i;
-                int byteIdx = bitIndex / 8;
-                int bitPos = 7 - (bitIndex % 8);
-                if (frameR[buf][rowD1_a][startX + i] & 1) serialDataD1[buf][bank][byteIdx] |= (1 << bitPos);
-                if (frameR[buf][rowD2_a][startX + i] & 1) serialDataD2[buf][bank][byteIdx] |= (1 << bitPos);
-            }
+                    // Green A
+                    byteIdx = (bitOffset + 16 + i) / 8;
+                    bitPos = 7 - ((bitOffset + 16 + i) % 8);
+                    if (frameG[buf][rowD1_a][startX + i] >= threshold)
+                        serialDataD1[buf][level][bank][byteIdx] |= (1 << bitPos);
+                    if (frameG[buf][rowD2_a][startX + i] >= threshold)
+                        serialDataD2[buf][level][bank][byteIdx] |= (1 << bitPos);
 
-            // Red - Row B
-            for (int i = 0; i < 8; i++) {
-                int bitIndex = bitOffset + 40 + i;
-                int byteIdx = bitIndex / 8;
-                int bitPos = 7 - (bitIndex % 8);
-                if (frameR[buf][rowD1_b][startX + i] & 1) serialDataD1[buf][bank][byteIdx] |= (1 << bitPos);
-                if (frameR[buf][rowD2_b][startX + i] & 1) serialDataD2[buf][bank][byteIdx] |= (1 << bitPos);
+                    // Green B
+                    byteIdx = (bitOffset + 24 + i) / 8;
+                    bitPos = 7 - ((bitOffset + 24 + i) % 8);
+                    if (frameG[buf][rowD1_b][startX + i] >= threshold)
+                        serialDataD1[buf][level][bank][byteIdx] |= (1 << bitPos);
+                    if (frameG[buf][rowD2_b][startX + i] >= threshold)
+                        serialDataD2[buf][level][bank][byteIdx] |= (1 << bitPos);
+
+                    // Red A
+                    byteIdx = (bitOffset + 32 + i) / 8;
+                    bitPos = 7 - ((bitOffset + 32 + i) % 8);
+                    if (frameR[buf][rowD1_a][startX + i] >= threshold)
+                        serialDataD1[buf][level][bank][byteIdx] |= (1 << bitPos);
+                    if (frameR[buf][rowD2_a][startX + i] >= threshold)
+                        serialDataD2[buf][level][bank][byteIdx] |= (1 << bitPos);
+
+                    // Red B
+                    byteIdx = (bitOffset + 40 + i) / 8;
+                    bitPos = 7 - ((bitOffset + 40 + i) % 8);
+                    if (frameR[buf][rowD1_b][startX + i] >= threshold)
+                        serialDataD1[buf][level][bank][byteIdx] |= (1 << bitPos);
+                    if (frameR[buf][rowD2_b][startX + i] >= threshold)
+                        serialDataD2[buf][level][bank][byteIdx] |= (1 << bitPos);
+                }
             }
         }
     }
 }
-
-// ============== Display Refresh ISR ==============
 
 void IRAM_ATTR updateDisplay() {
     portENTER_CRITICAL_ISR(&timerMux);
 
-    // Disable output while shifting data
     GPIO_SET(PIN_OE);
 
     uint8_t buf = displayBuffer;
-    uint8_t *d1 = serialDataD1[buf][currentBank];
-    uint8_t *d2 = serialDataD2[buf][currentBank];
+    uint8_t bank = currentBank;
+    uint8_t level = currentLevel;
 
-    for (int byteIdx = 0; byteIdx < 48; byteIdx++) {
+    uint32_t displayTime = (levelTimings[level] * brightness) >> 8;
+    if (displayTime < 30) displayTime = 30;
+
+#if ESP_ARDUINO_VERSION_MAJOR >= 3
+    timerAlarm(refreshTimer, displayTime, true, 0);
+#else
+    timerAlarmWrite(refreshTimer, displayTime, true);
+#endif
+
+    uint8_t *d1 = serialDataD1[buf][level][bank];
+    uint8_t *d2 = serialDataD2[buf][level][bank];
+
+    for (uint8_t byteIdx = 0; byteIdx < 48; byteIdx++) {
         uint8_t d1Byte = d1[byteIdx];
         uint8_t d2Byte = d2[byteIdx];
 
-        for (int bit = 7; bit >= 0; bit--) {
-            GPIO_WRITE(PIN_D1, (d1Byte >> bit) & 1);
-            GPIO_WRITE(PIN_D2, (d2Byte >> bit) & 1);
-            GPIO_CLR(PIN_CLK);
+        #define SHIFT_BIT(b) \
+            if (d1Byte & (1 << b)) GPIO_SET(PIN_D1); else GPIO_CLR(PIN_D1); \
+            if (d2Byte & (1 << b)) GPIO_SET(PIN_D2); else GPIO_CLR(PIN_D2); \
+            GPIO_CLR(PIN_CLK); \
             GPIO_SET(PIN_CLK);
-        }
+
+        SHIFT_BIT(7); SHIFT_BIT(6); SHIFT_BIT(5); SHIFT_BIT(4);
+        SHIFT_BIT(3); SHIFT_BIT(2); SHIFT_BIT(1); SHIFT_BIT(0);
+        #undef SHIFT_BIT
     }
 
-    // Set address and latch
-    GPIO_WRITE(PIN_A0, currentBank & 0x01);
-    GPIO_WRITE(PIN_A1, currentBank & 0x02);
+    if (bank & 0x01) GPIO_SET(PIN_A0); else GPIO_CLR(PIN_A0);
+    if (bank & 0x02) GPIO_SET(PIN_A1); else GPIO_CLR(PIN_A1);
 
     GPIO_SET(PIN_LAT);
     GPIO_CLR(PIN_LAT);
+    GPIO_CLR(PIN_OE);
 
-    // Enable output with brightness control
-    // brightness 255 = full on, 0 = off
-    if (brightness > 0) {
-        GPIO_CLR(PIN_OE);  // Enable LEDs
-
-        // Delay proportional to brightness (max ~500us at full brightness)
-        if (brightness < 255) {
-            delayMicroseconds((brightness * 2));
-            GPIO_SET(PIN_OE);  // Disable early for dimming
-        }
-        // At brightness=255, OE stays low until next refresh
+    if (++level >= NUM_LEVELS) {
+        level = 0;
+        if (++bank >= NUM_BANKS) bank = 0;
     }
-
-    currentBank = (currentBank + 1) % NUM_BANKS;
+    currentLevel = level;
+    currentBank = bank;
 
     portEXIT_CRITICAL_ISR(&timerMux);
 }
 
-void IRAM_ATTR onRefreshTimer() {
-    updateDisplay();
-}
-
-// ============== Pixel Functions ==============
+void IRAM_ATTR onRefreshTimer() { updateDisplay(); }
 
 void setPixel(int x, int y, uint8_t r, uint8_t g, uint8_t b) {
-    if (x < 0 || x >= PANEL_WIDTH || y < 0 || y >= PANEL_HEIGHT) return;
-    uint8_t buf = writeBuffer;
-    frameR[buf][y][x] = r;
-    frameG[buf][y][x] = g;
-    frameB[buf][y][x] = b;
+    if (x >= 0 && x < PANEL_WIDTH && y >= 0 && y < PANEL_HEIGHT) {
+        uint8_t buf = writeBuffer;
+        frameR[buf][y][x] = r > 4 ? 4 : r;
+        frameG[buf][y][x] = g > 4 ? 4 : g;
+        frameB[buf][y][x] = b > 4 ? 4 : b;
+    }
 }
 
 void clearDisplay() {
@@ -247,203 +231,59 @@ void clearDisplay() {
     swapBuffers();
 }
 
-// ============== Network Frame Receiver ==============
-
-// Forward declaration
-void unpackFrame(uint8_t* data, int len);
-
-/**
- * Packet formats:
- *
- * Frame packet (388 bytes):
- *   Bytes 0-1: Magic "LS"
- *   Bytes 2-3: Frame number (uint16_t, little endian)
- *   Bytes 4-387: Packed pixel data (384 bytes)
- *
- * Brightness packet (4 bytes):
- *   Bytes 0-1: Magic "LB"
- *   Byte 2: Brightness (0-255)
- *   Byte 3: Reserved
- *
- * Pixel packing: 3 bits per pixel (R=bit0, G=bit1, B=bit2)
- */
-void handlePacket(uint8_t* data, int len) {
-    if (len < 4) return;
-
-    // Check magic bytes
-    if (data[0] == 'L' && data[1] == 'B' && len >= 3) {
-        // Brightness command
-        brightness = data[2];
-        Serial.print("Brightness set to ");
-        Serial.println(brightness);
-        return;
-    }
-
-    // Frame packet
-    if (data[0] != 'L' || data[1] != 'S') return;
-    if (len < 388) return;
-
-    unpackFrame(data, len);
-}
-
+// Unpack L5 frame (1 byte per pixel: r*25 + g*5 + b)
 void unpackFrame(uint8_t* data, int len) {
-    // Magic already checked by handlePacket
+    if (len < 1028) return;
 
-    // Frame number (for stats)
-    uint16_t frameNum = data[2] | (data[3] << 8);
-    lastFrameNum = frameNum;
-    framesReceived++;
-
-    // Unpack pixels into write buffer
     uint8_t buf = writeBuffer;
     uint8_t* pixelData = &data[4];
-    int byteIndex = 0;
-    int bitOffset = 0;
 
     for (int y = 0; y < PANEL_HEIGHT; y++) {
         for (int x = 0; x < PANEL_WIDTH; x++) {
-            // Extract 3 bits for this pixel
-            uint8_t pixel = 0;
-
-            // Get the 3 bits spanning potentially 2 bytes
-            int bitsInFirstByte = 8 - bitOffset;
-            if (bitsInFirstByte >= 3) {
-                pixel = (pixelData[byteIndex] >> (bitsInFirstByte - 3)) & 0x07;
-                bitOffset += 3;
-                if (bitOffset >= 8) {
-                    bitOffset = 0;
-                    byteIndex++;
-                }
-            } else {
-                // Spans two bytes
-                pixel = (pixelData[byteIndex] & ((1 << bitsInFirstByte) - 1)) << (3 - bitsInFirstByte);
-                byteIndex++;
-                int bitsNeeded = 3 - bitsInFirstByte;
-                pixel |= (pixelData[byteIndex] >> (8 - bitsNeeded)) & ((1 << bitsNeeded) - 1);
-                bitOffset = bitsNeeded;
-            }
-
-            frameR[buf][y][x] = (pixel >> 0) & 1;
-            frameG[buf][y][x] = (pixel >> 1) & 1;
-            frameB[buf][y][x] = (pixel >> 2) & 1;
+            uint8_t packed = *pixelData++;
+            frameR[buf][y][x] = packed / 25;
+            frameG[buf][y][x] = (packed % 25) / 5;
+            frameB[buf][y][x] = packed % 5;
         }
     }
 
     convertFrameToSerial();
-    swapBuffers();  // Atomically switch to new frame
+    if (syncMode) {
+        frameReady = true;
+    } else {
+        swapBuffers();
+    }
 }
 
-void checkNetwork() {
-    // Process up to 4 packets per call to reduce lag
-    for (int i = 0; i < 4; i++) {
-        int packetSize = udp.parsePacket();
-        if (packetSize > 0) {
-            int len = udp.read(packetBuffer, sizeof(packetBuffer));
-            if (len > 0) {
-                handlePacket(packetBuffer, len);
-            }
-        } else {
-            break;  // No more packets waiting
+void handlePacket(uint8_t* data, int len) {
+    if (len < 2) return;
+
+    if (data[0] == 'L') {
+        switch (data[1]) {
+            case 'B': // Brightness
+                if (len >= 3) brightness = data[2];
+                break;
+            case 'Y': // Sync
+                if (frameReady) { swapBuffers(); frameReady = false; }
+                break;
+            case 'M': // Mode
+                if (len >= 3) syncMode = data[2] != 0;
+                break;
+            case '5': // Frame
+                unpackFrame(data, len);
+                lastFrameTime = millis();
+                showingIP = false;
+                break;
         }
     }
 }
 
-// ============== OTA Updates ==============
-
-void initOTA() {
-    ArduinoOTA.setHostname("led-sign");
-
-    ArduinoOTA.onStart([]() {
-        // Disable display refresh during update to avoid conflicts
-#if ESP_ARDUINO_VERSION_MAJOR >= 3
-        timerAlarm(refreshTimer, 0, false, 0);
-#else
-        timerAlarmDisable(refreshTimer);
-#endif
-        Serial.println("OTA Update starting...");
-    });
-
-    ArduinoOTA.onEnd([]() {
-        Serial.println("\nOTA Update complete!");
-    });
-
-    ArduinoOTA.onProgress([](unsigned int progress, unsigned int total) {
-        Serial.printf("Progress: %u%%\r", (progress / (total / 100)));
-    });
-
-    ArduinoOTA.onError([](ota_error_t error) {
-        Serial.printf("OTA Error[%u]: ", error);
-        if (error == OTA_AUTH_ERROR) Serial.println("Auth Failed");
-        else if (error == OTA_BEGIN_ERROR) Serial.println("Begin Failed");
-        else if (error == OTA_CONNECT_ERROR) Serial.println("Connect Failed");
-        else if (error == OTA_RECEIVE_ERROR) Serial.println("Receive Failed");
-        else if (error == OTA_END_ERROR) Serial.println("End Failed");
-    });
-
-    ArduinoOTA.begin();
-    Serial.println("OTA ready");
-}
-
-// ============== WiFi ==============
-
-void connectWiFi() {
-    Serial.print("Connecting to WiFi");
-
-    WiFi.begin(WIFI_SSID, WIFI_PASS);
-
-    int attempts = 0;
-    while (WiFi.status() != WL_CONNECTED && attempts < 60) {
-        delay(500);
-        Serial.print(".");
-        attempts++;
-    }
-
-    Serial.println();
-    if (WiFi.status() == WL_CONNECTED) {
-        Serial.println("Connected!");
-        Serial.print("IP: ");
-        Serial.println(WiFi.localIP());
-    } else {
-        Serial.println("Failed - running offline");
-    }
-}
-
-// ============== Display Functions ==============
-
-// Simple 3x5 font for digits and dots
-const uint8_t font3x5[] = {
-    0x1F, 0x11, 0x1F,  // 0
-    0x00, 0x1F, 0x00,  // 1
-    0x1D, 0x15, 0x17,  // 2
-    0x15, 0x15, 0x1F,  // 3
-    0x07, 0x04, 0x1F,  // 4
-    0x17, 0x15, 0x1D,  // 5
-    0x1F, 0x15, 0x1D,  // 6
-    0x01, 0x01, 0x1F,  // 7
-    0x1F, 0x15, 0x1F,  // 8
-    0x17, 0x15, 0x1F,  // 9
-    0x00, 0x0A, 0x00,  // . (index 10)
+// Simple 3x5 font for IP display
+const uint8_t font3x5[] PROGMEM = {
+    0x1F,0x11,0x1F, 0x00,0x1F,0x00, 0x1D,0x15,0x17, 0x15,0x15,0x1F,
+    0x07,0x04,0x1F, 0x17,0x15,0x1D, 0x1F,0x15,0x1D, 0x01,0x01,0x1F,
+    0x1F,0x15,0x1F, 0x17,0x15,0x1F, 0x00,0x0A,0x00
 };
-
-void drawChar3x5(int x, int y, char c) {
-    int idx;
-    if (c >= '0' && c <= '9') {
-        idx = (c - '0') * 3;
-    } else if (c == '.') {
-        idx = 10 * 3;
-    } else {
-        return;
-    }
-
-    for (int col = 0; col < 3; col++) {
-        uint8_t line = font3x5[idx + col];
-        for (int row = 0; row < 5; row++) {
-            if (line & (1 << row)) {
-                setPixel(x + col, y + row, 0, 1, 0);  // Green
-            }
-        }
-    }
-}
 
 void drawIPAddress(const char* ip) {
     uint8_t buf = writeBuffer;
@@ -452,57 +292,35 @@ void drawIPAddress(const char* ip) {
     memset(frameB[buf], 0, sizeof(frameB[0]));
 
     int x = 2;
-    int y = 6;  // Center vertically
-
-    for (int i = 0; ip[i] != '\0'; i++) {
-        drawChar3x5(x, y, ip[i]);
-        x += 4;  // 3 pixels wide + 1 spacing
-    }
-
-    convertFrameToSerial();
-    swapBuffers();
-}
-
-void drawTestPattern() {
-    for (int y = 0; y < PANEL_HEIGHT; y++) {
-        for (int x = 0; x < PANEL_WIDTH; x++) {
-            if (x < 16) {
-                setPixel(x, y, 1, 0, 0);
-            } else if (x < 32) {
-                setPixel(x, y, 0, 1, 0);
-            } else if (x < 48) {
-                setPixel(x, y, 0, 0, 1);
-            } else {
-                setPixel(x, y, 1, 1, 1);
+    for (int i = 0; ip[i]; i++) {
+        int idx = (ip[i] == '.') ? 30 : (ip[i] >= '0' && ip[i] <= '9') ? (ip[i] - '0') * 3 : -1;
+        if (idx >= 0) {
+            for (int col = 0; col < 3; col++) {
+                uint8_t line = pgm_read_byte(&font3x5[idx + col]);
+                for (int row = 0; row < 5; row++) {
+                    if (line & (1 << row)) setPixel(x + col, 6 + row, 0, 4, 0);
+                }
             }
         }
+        x += 4;
     }
     convertFrameToSerial();
     swapBuffers();
 }
-
-// ============== Setup & Loop ==============
 
 void setup() {
     Serial.begin(115200);
-    delay(1000);
 
-    Serial.println();
-    Serial.println("==========================");
-    Serial.println(" LED Sign - Network Mode");
-    Serial.println("==========================");
+    // Connect WiFi
+    WiFi.begin(WIFI_SSID, WIFI_PASS);
+    while (WiFi.status() != WL_CONNECTED && millis() < 30000) delay(100);
 
-#if CONFIG_IDF_TARGET_ESP32C3
-    Serial.println("Board: ESP32-C3");
-#else
-    Serial.println("Board: ESP32");
-#endif
+    if (WiFi.status() == WL_CONNECTED) {
+        Serial.print("IP: ");
+        Serial.println(WiFi.localIP());
+    }
 
-    // Connect to WiFi FIRST (before any LED panel activity)
-    connectWiFi();
-
-    // Now configure LED panel pins
-    Serial.print("Initializing panel... ");
+    // Init pins
     pinMode(PIN_D1, OUTPUT);
     pinMode(PIN_D2, OUTPUT);
     pinMode(PIN_CLK, OUTPUT);
@@ -510,131 +328,40 @@ void setup() {
     pinMode(PIN_OE, OUTPUT);
     pinMode(PIN_A0, OUTPUT);
     pinMode(PIN_A1, OUTPUT);
-
     digitalWrite(PIN_OE, HIGH);
-    digitalWrite(PIN_LAT, LOW);
-    digitalWrite(PIN_CLK, LOW);
-    digitalWrite(PIN_A0, LOW);
-    digitalWrite(PIN_A1, LOW);
 
-    // Clear display
     clearDisplay();
 
     // Start refresh timer
 #if ESP_ARDUINO_VERSION_MAJOR >= 3
     refreshTimer = timerBegin(1000000);
     timerAttachInterrupt(refreshTimer, &onRefreshTimer);
-    timerAlarm(refreshTimer, 2500, true, 0);
+    timerAlarm(refreshTimer, levelTimings[0], true, 0);
 #else
     refreshTimer = timerBegin(0, 80, true);
     timerAttachInterrupt(refreshTimer, &onRefreshTimer, true);
-    timerAlarmWrite(refreshTimer, 2500, true);
+    timerAlarmWrite(refreshTimer, levelTimings[0], true);
     timerAlarmEnable(refreshTimer);
 #endif
-    Serial.println("OK");
 
-    // Start UDP listener and OTA, show IP on display
     if (WiFi.status() == WL_CONNECTED) {
         udp.begin(UDP_PORT);
-        Serial.print("Listening on UDP port ");
-        Serial.println(UDP_PORT);
-
-        initOTA();
-
-        // Display IP address on the panel
-        String ip = WiFi.localIP().toString();
-        drawIPAddress(ip.c_str());
-        Serial.print("Displaying IP: ");
-        Serial.println(ip);
-    } else {
-        // Show test pattern if offline
-        drawTestPattern();
+        drawIPAddress(WiFi.localIP().toString().c_str());
+        lastFrameTime = millis();
     }
-
-    Serial.println();
-    Serial.println("Ready! Waiting for frames...");
-    Serial.println("Commands: t=test, c=clear, s=stats, i=ip, 0-9=brightness");
 }
 
-unsigned long lastStats = 0;
-unsigned long lastOTA = 0;
-
 void loop() {
-    // Check for incoming frames
-    if (WiFi.status() == WL_CONNECTED) {
-        checkNetwork();
-
-        // OTA check less frequently (every 100ms) to reduce overhead
-        if (millis() - lastOTA > 100) {
-            ArduinoOTA.handle();
-            lastOTA = millis();
-        }
+    // Handle UDP
+    int packetSize = udp.parsePacket();
+    if (packetSize > 0) {
+        int len = udp.read(packetBuffer, sizeof(packetBuffer));
+        if (len > 0) handlePacket(packetBuffer, len);
     }
 
-    // Handle serial commands
-    while (Serial.available()) {
-        char cmd = Serial.read();
-        if (cmd == '\r' || cmd == '\n') continue;
-
-        switch (cmd) {
-            case 't': case 'T':
-                drawTestPattern();
-                Serial.println("Test pattern");
-                break;
-            case 'c': case 'C':
-                clearDisplay();
-                Serial.println("Cleared");
-                break;
-            case 's': case 'S':
-                Serial.print("Frames: ");
-                Serial.print(framesReceived);
-                Serial.print(", Brightness: ");
-                Serial.print(brightness);
-                Serial.print(", WiFi: ");
-                Serial.println(WiFi.status() == WL_CONNECTED ? "Connected" : "Disconnected");
-                break;
-            case 'i': case 'I':
-                if (WiFi.status() == WL_CONNECTED) {
-                    String ip = WiFi.localIP().toString();
-                    Serial.print("IP: ");
-                    Serial.println(ip);
-                    drawIPAddress(ip.c_str());
-                } else {
-                    Serial.println("Not connected");
-                }
-                break;
-            case '+': case '=':
-                brightness = (brightness <= 230) ? brightness + 25 : 255;
-                Serial.print("Brightness: ");
-                Serial.println(brightness);
-                break;
-            case '-': case '_':
-                brightness = (brightness >= 25) ? brightness - 25 : 0;
-                Serial.print("Brightness: ");
-                Serial.println(brightness);
-                break;
-            case '0':
-                brightness = 0;
-                Serial.println("Brightness: 0 (off)");
-                break;
-            case '1': brightness = 25;  Serial.println("Brightness: 25");  break;
-            case '2': brightness = 50;  Serial.println("Brightness: 50");  break;
-            case '3': brightness = 75;  Serial.println("Brightness: 75");  break;
-            case '4': brightness = 100; Serial.println("Brightness: 100"); break;
-            case '5': brightness = 125; Serial.println("Brightness: 125"); break;
-            case '6': brightness = 150; Serial.println("Brightness: 150"); break;
-            case '7': brightness = 175; Serial.println("Brightness: 175"); break;
-            case '8': brightness = 200; Serial.println("Brightness: 200"); break;
-            case '9': brightness = 255; Serial.println("Brightness: 255"); break;
-        }
-    }
-
-    // Print stats periodically
-    if (millis() - lastStats > 10000) {
-        if (framesReceived > 0) {
-            Serial.print("[Stats] Frames: ");
-            Serial.println(framesReceived);
-        }
-        lastStats = millis();
+    // Show IP after 10s idle
+    if (!showingIP && millis() - lastFrameTime > 10000) {
+        drawIPAddress(WiFi.localIP().toString().c_str());
+        showingIP = true;
     }
 }

@@ -2,363 +2,240 @@
 LED Sign Controller Library
 
 Sends frames to ESP32-based LED sign panels over UDP.
-Each panel is 64x16 pixels with 3-bit color (8 colors).
+Each panel is 64x16 pixels with 5 brightness levels per channel (0-4).
 
 Usage:
-    from ledsign import LEDSign
+    from ledsign import LEDSign, LEDSignArray
 
     sign = LEDSign("192.168.1.100")
-    sign.clear()
-    sign.set_pixel(0, 0, LEDSign.RED)
+    sign.set_pixel(0, 0, (4, 0, 0))  # Bright red
     sign.send()
 """
 
 import socket
 import struct
-from typing import Tuple, List, Optional
+import threading
+from typing import Tuple, List, Union
 from PIL import Image, ImageDraw, ImageFont
+
+
+class Color:
+    """RGB color with 5 brightness levels per channel (0-4)."""
+
+    def __init__(self, r: int, g: int, b: int):
+        self.r = max(0, min(4, int(r)))
+        self.g = max(0, min(4, int(g)))
+        self.b = max(0, min(4, int(b)))
+
+    @classmethod
+    def from8bit(cls, r: int, g: int, b: int) -> 'Color':
+        return cls((r + 32) // 64, (g + 32) // 64, (b + 32) // 64)
+
+    def to_tuple(self) -> Tuple[int, int, int]:
+        return (self.r, self.g, self.b)
+
+
+# Predefined colors
+BLACK   = Color(0, 0, 0)
+WHITE   = Color(4, 4, 4)
+RED     = Color(4, 0, 0)
+GREEN   = Color(0, 4, 0)
+BLUE    = Color(0, 0, 4)
+YELLOW  = Color(4, 4, 0)
+CYAN    = Color(0, 4, 4)
+MAGENTA = Color(4, 0, 4)
+GRAY    = Color(2, 2, 2)
+ORANGE  = Color(4, 2, 0)
 
 
 class LEDSign:
     """Controller for a single 64x16 LED panel."""
 
-    # Panel dimensions
     WIDTH = 64
     HEIGHT = 16
 
-    # Colors (3-bit RGB: bit0=R, bit1=G, bit2=B)
-    BLACK   = 0b000
-    RED     = 0b001
-    GREEN   = 0b010
-    YELLOW  = 0b011
-    BLUE    = 0b100
-    MAGENTA = 0b101
-    CYAN    = 0b110
-    WHITE   = 0b111
-
     def __init__(self, ip: str, port: int = 5000):
-        """
-        Initialize connection to LED sign.
-
-        Args:
-            ip: IP address of the ESP32
-            port: UDP port (default 5000)
-        """
         self.ip = ip
         self.port = port
         self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.frame_num = 0
-        self._brightness = 255
+        self.buffer = [[(0, 0, 0) for _ in range(self.WIDTH)] for _ in range(self.HEIGHT)]
 
-        # Frame buffer: 2D array of 3-bit color values
-        self.buffer = [[0] * self.WIDTH for _ in range(self.HEIGHT)]
-
-    @property
-    def brightness(self) -> int:
-        """Get current brightness (0-255)."""
-        return self._brightness
-
-    @brightness.setter
-    def brightness(self, value: int):
-        """Set brightness (0-255) and send to display."""
-        self._brightness = max(0, min(255, value))
-        self.send_brightness(self._brightness)
-
-    def send_brightness(self, value: int):
-        """Send brightness command to display."""
+    def set_brightness(self, value: int):
+        """Set brightness (0-255)."""
         packet = b'LB' + bytes([value & 0xFF, 0])
         self.sock.sendto(packet, (self.ip, self.port))
 
-    def clear(self, color: int = BLACK):
-        """Clear the display to a solid color."""
+    def clear(self, color: Union[Color, Tuple[int, int, int]] = None):
+        """Clear display to a solid color."""
+        rgb = color.to_tuple() if isinstance(color, Color) else (color or (0, 0, 0))
         for y in range(self.HEIGHT):
             for x in range(self.WIDTH):
-                self.buffer[y][x] = color
+                self.buffer[y][x] = rgb
 
-    def set_pixel(self, x: int, y: int, color: int):
-        """Set a single pixel."""
+    def set_pixel(self, x: int, y: int, color: Union[Color, Tuple[int, int, int]]):
+        """Set a pixel (color values 0-4 per channel)."""
         if 0 <= x < self.WIDTH and 0 <= y < self.HEIGHT:
-            self.buffer[y][x] = color & 0x07
+            if isinstance(color, Color):
+                self.buffer[y][x] = color.to_tuple()
+            else:
+                self.buffer[y][x] = (
+                    max(0, min(4, color[0])),
+                    max(0, min(4, color[1])),
+                    max(0, min(4, color[2]))
+                )
 
-    def get_pixel(self, x: int, y: int) -> int:
-        """Get the color of a pixel."""
-        if 0 <= x < self.WIDTH and 0 <= y < self.HEIGHT:
-            return self.buffer[y][x]
-        return 0
-
-    def draw_rect(self, x: int, y: int, w: int, h: int, color: int, fill: bool = True):
-        """Draw a rectangle."""
-        for py in range(y, min(y + h, self.HEIGHT)):
-            for px in range(x, min(x + w, self.WIDTH)):
-                if fill or py == y or py == y + h - 1 or px == x or px == x + w - 1:
-                    self.set_pixel(px, py, color)
-
-    def draw_line(self, x0: int, y0: int, x1: int, y1: int, color: int):
-        """Draw a line using Bresenham's algorithm."""
-        dx = abs(x1 - x0)
-        dy = abs(y1 - y0)
-        sx = 1 if x0 < x1 else -1
-        sy = 1 if y0 < y1 else -1
-        err = dx - dy
-
-        while True:
-            self.set_pixel(x0, y0, color)
-            if x0 == x1 and y0 == y1:
-                break
-            e2 = 2 * err
-            if e2 > -dy:
-                err -= dy
-                x0 += sx
-            if e2 < dx:
-                err += dx
-                y0 += sy
-
-    def load_image(self, image: Image.Image, threshold: int = 128, dither: bool = True):
-        """
-        Load a PIL Image onto the display.
-
-        Args:
-            image: PIL Image (will be resized to 64x16)
-            threshold: Brightness threshold for each color channel
-            dither: Use Floyd-Steinberg dithering
-        """
-        # Resize to panel dimensions
+    def load_image(self, image: Image.Image, dither: bool = True):
+        """Load a PIL Image onto the display."""
         img = image.convert('RGB').resize((self.WIDTH, self.HEIGHT), Image.Resampling.LANCZOS)
+        pixels = img.load()
 
-        if dither:
-            # Simple ordered dithering
-            pixels = img.load()
-            for y in range(self.HEIGHT):
-                for x in range(self.WIDTH):
-                    r, g, b = pixels[x, y]
-                    # Add dither noise based on position
-                    dither_val = ((x % 2) * 32 + (y % 2) * 64) - 48
-                    r = max(0, min(255, r + dither_val))
-                    g = max(0, min(255, g + dither_val))
-                    b = max(0, min(255, b + dither_val))
+        dither_matrix = [[0, 32], [48, 16]] if dither else [[0, 0], [0, 0]]
 
-                    color = 0
-                    if r >= threshold: color |= 0b001
-                    if g >= threshold: color |= 0b010
-                    if b >= threshold: color |= 0b100
-                    self.buffer[y][x] = color
-        else:
-            pixels = img.load()
-            for y in range(self.HEIGHT):
-                for x in range(self.WIDTH):
-                    r, g, b = pixels[x, y]
-                    color = 0
-                    if r >= threshold: color |= 0b001
-                    if g >= threshold: color |= 0b010
-                    if b >= threshold: color |= 0b100
-                    self.buffer[y][x] = color
+        for y in range(self.HEIGHT):
+            for x in range(self.WIDTH):
+                r, g, b = pixels[x, y]
+                d = dither_matrix[y % 2][x % 2]
+                self.buffer[y][x] = (
+                    min(4, (r + d) // 64),
+                    min(4, (g + d) // 64),
+                    min(4, (b + d) // 64)
+                )
 
-    def draw_text(self, x: int, y: int, text: str, color: int,
-                  font: Optional[ImageFont.FreeTypeFont] = None):
-        """
-        Draw text onto the display using PIL.
+    def draw_text(self, x: int, y: int, text: str, color: Union[Color, Tuple[int, int, int]],
+                  font: ImageFont.FreeTypeFont = None):
+        """Draw text onto the display."""
+        rgb = color.to_tuple() if isinstance(color, Color) else color
 
-        Args:
-            x, y: Position
-            text: Text to draw
-            color: 3-bit color
-            font: PIL font (default: built-in)
-        """
-        # Create temporary image for text rendering
-        img = Image.new('1', (self.WIDTH, self.HEIGHT), 0)
+        img = Image.new('L', (self.WIDTH, self.HEIGHT), 0)
         draw = ImageDraw.Draw(img)
+        draw.text((x, y), text, fill=255, font=font)
 
-        if font is None:
-            draw.text((x, y), text, fill=1)
-        else:
-            draw.text((x, y), text, fill=1, font=font)
-
-        # Copy to buffer
         pixels = img.load()
         for py in range(self.HEIGHT):
             for px in range(self.WIDTH):
-                if pixels[px, py]:
-                    self.set_pixel(px, py, color)
+                if pixels[px, py] > 0:
+                    f = pixels[px, py] / 255.0
+                    self.buffer[py][px] = (int(rgb[0] * f), int(rgb[1] * f), int(rgb[2] * f))
 
-    def _pack_frame(self) -> bytes:
-        """
-        Pack the frame buffer into the wire format.
-
-        Format:
-        - Bytes 0-1: Magic "LS"
-        - Bytes 2-3: Frame number (uint16_t LE)
-        - Bytes 4+: Packed pixel data (3 bits per pixel)
-
-        Returns:
-            388-byte packet
-        """
-        # Header
-        header = b'LS' + struct.pack('<H', self.frame_num & 0xFFFF)
-
-        # Pack pixels: 3 bits each, MSB first
+    def send(self):
+        """Send the frame buffer to the display."""
+        header = b'L5' + struct.pack('<H', self.frame_num & 0xFFFF)
         packed = bytearray()
-        current_byte = 0
-        bit_pos = 7  # Start at MSB
 
         for y in range(self.HEIGHT):
             for x in range(self.WIDTH):
-                pixel = self.buffer[y][x] & 0x07
+                r, g, b = self.buffer[y][x]
+                packed.append((r * 25 + g * 5 + b) & 0x7F)
 
-                # Pack 3 bits
-                for i in range(2, -1, -1):  # Bits 2, 1, 0
-                    bit = (pixel >> i) & 1
-                    current_byte |= (bit << bit_pos)
-                    bit_pos -= 1
-
-                    if bit_pos < 0:
-                        packed.append(current_byte)
-                        current_byte = 0
-                        bit_pos = 7
-
-        # Append any remaining bits
-        if bit_pos != 7:
-            packed.append(current_byte)
-
-        return header + bytes(packed)
-
-    def send(self):
-        """Send the current frame buffer to the display."""
-        packet = self._pack_frame()
-        self.sock.sendto(packet, (self.ip, self.port))
+        self.sock.sendto(header + bytes(packed), (self.ip, self.port))
         self.frame_num += 1
 
+    def set_sync_mode(self, enabled: bool):
+        """Enable sync mode (buffer frames until sync command)."""
+        packet = b'LM' + bytes([1 if enabled else 0, 0])
+        self.sock.sendto(packet, (self.ip, self.port))
+
+    def sync(self):
+        """Send sync command to display buffered frame."""
+        self.sock.sendto(b'LY\x00\x00', (self.ip, self.port))
+
     def close(self):
-        """Close the socket."""
         self.sock.close()
 
 
 class LEDSignArray:
     """Controller for multiple LED panels arranged in a grid."""
 
-    def __init__(self, panels: List[Tuple[str, int, int]]):
+    def __init__(self, panels: List[Tuple[str, int, int]], broadcast_ip: str = None):
         """
-        Initialize array of panels.
-
         Args:
             panels: List of (ip, x_offset, y_offset) tuples
-                    x_offset and y_offset are in pixels
+            broadcast_ip: Broadcast address for sync (auto-detected if None)
         """
-        self.panels = []
-        self.total_width = 0
-        self.total_height = 0
+        self.panels = [(LEDSign(ip), x, y) for ip, x, y in panels]
+        self.total_width = max(x + LEDSign.WIDTH for _, x, _ in self.panels)
+        self.total_height = max(y + LEDSign.HEIGHT for _, _, y in self.panels)
+        self.buffer = [[(0, 0, 0) for _ in range(self.total_width)] for _ in range(self.total_height)]
 
-        for ip, x_off, y_off in panels:
-            sign = LEDSign(ip)
-            self.panels.append((sign, x_off, y_off))
-            self.total_width = max(self.total_width, x_off + LEDSign.WIDTH)
-            self.total_height = max(self.total_height, y_off + LEDSign.HEIGHT)
+        # Broadcast socket for sync
+        self.broadcast_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self.broadcast_sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+        self.broadcast_ip = broadcast_ip or panels[0][0].rsplit('.', 1)[0] + '.255'
+        self.port = 5000
 
-        # Virtual frame buffer for the entire array
-        self.buffer = [[0] * self.total_width for _ in range(self.total_height)]
-
-    def clear(self, color: int = LEDSign.BLACK):
-        """Clear all panels."""
+    def clear(self, color: Union[Color, Tuple[int, int, int]] = None):
+        rgb = color.to_tuple() if isinstance(color, Color) else (color or (0, 0, 0))
         for y in range(self.total_height):
             for x in range(self.total_width):
-                self.buffer[y][x] = color
+                self.buffer[y][x] = rgb
 
-    def set_pixel(self, x: int, y: int, color: int):
-        """Set a pixel in the virtual buffer."""
+    def set_pixel(self, x: int, y: int, color: Union[Color, Tuple[int, int, int]]):
         if 0 <= x < self.total_width and 0 <= y < self.total_height:
-            self.buffer[y][x] = color & 0x07
+            if isinstance(color, Color):
+                self.buffer[y][x] = color.to_tuple()
+            else:
+                self.buffer[y][x] = (
+                    max(0, min(4, color[0])),
+                    max(0, min(4, color[1])),
+                    max(0, min(4, color[2]))
+                )
 
-    def load_image(self, image: Image.Image, threshold: int = 128, dither: bool = True):
-        """Load an image onto the entire array."""
-        img = image.convert('RGB').resize((self.total_width, self.total_height),
-                                           Image.Resampling.LANCZOS)
+    def load_image(self, image: Image.Image, dither: bool = True):
+        img = image.convert('RGB').resize((self.total_width, self.total_height), Image.Resampling.LANCZOS)
         pixels = img.load()
+        dither_matrix = [[0, 32], [48, 16]] if dither else [[0, 0], [0, 0]]
 
-        if dither:
-            for y in range(self.total_height):
-                for x in range(self.total_width):
-                    r, g, b = pixels[x, y]
-                    dither_val = ((x % 2) * 32 + (y % 2) * 64) - 48
-                    r = max(0, min(255, r + dither_val))
-                    g = max(0, min(255, g + dither_val))
-                    b = max(0, min(255, b + dither_val))
+        for y in range(self.total_height):
+            for x in range(self.total_width):
+                r, g, b = pixels[x, y]
+                d = dither_matrix[y % 2][x % 2]
+                self.buffer[y][x] = (min(4, (r + d) // 64), min(4, (g + d) // 64), min(4, (b + d) // 64))
 
-                    color = 0
-                    if r >= threshold: color |= 0b001
-                    if g >= threshold: color |= 0b010
-                    if b >= threshold: color |= 0b100
-                    self.buffer[y][x] = color
-        else:
-            for y in range(self.total_height):
-                for x in range(self.total_width):
-                    r, g, b = pixels[x, y]
-                    color = 0
-                    if r >= threshold: color |= 0b001
-                    if g >= threshold: color |= 0b010
-                    if b >= threshold: color |= 0b100
-                    self.buffer[y][x] = color
-
-    def draw_text(self, x: int, y: int, text: str, color: int,
-                  font: Optional[ImageFont.FreeTypeFont] = None):
-        """Draw text onto the array."""
-        img = Image.new('1', (self.total_width, self.total_height), 0)
+    def draw_text(self, x: int, y: int, text: str, color: Union[Color, Tuple[int, int, int]],
+                  font: ImageFont.FreeTypeFont = None):
+        rgb = color.to_tuple() if isinstance(color, Color) else color
+        img = Image.new('L', (self.total_width, self.total_height), 0)
         draw = ImageDraw.Draw(img)
-
-        if font is None:
-            draw.text((x, y), text, fill=1)
-        else:
-            draw.text((x, y), text, fill=1, font=font)
+        draw.text((x, y), text, fill=255, font=font)
 
         pixels = img.load()
         for py in range(self.total_height):
             for px in range(self.total_width):
-                if pixels[px, py]:
-                    self.set_pixel(px, py, color)
+                if pixels[px, py] > 0:
+                    f = pixels[px, py] / 255.0
+                    self.buffer[py][px] = (int(rgb[0] * f), int(rgb[1] * f), int(rgb[2] * f))
+
+    def _send_panel(self, sign, x_off, y_off):
+        for y in range(LEDSign.HEIGHT):
+            for x in range(LEDSign.WIDTH):
+                sign.buffer[y][x] = self.buffer[y_off + y][x_off + x]
+        sign.send()
 
     def send(self):
-        """Send frames to all panels."""
-        import threading
-
-        def send_panel(sign, x_off, y_off):
-            # Copy relevant portion to panel's buffer
-            for y in range(LEDSign.HEIGHT):
-                for x in range(LEDSign.WIDTH):
-                    src_x = x_off + x
-                    src_y = y_off + y
-                    if src_x < self.total_width and src_y < self.total_height:
-                        sign.buffer[y][x] = self.buffer[src_y][src_x]
-            sign.send()
-
-        if len(self.panels) == 1:
-            # Single panel, no threading needed
-            sign, x_off, y_off = self.panels[0]
-            send_panel(sign, x_off, y_off)
-        else:
-            # Send to all panels in parallel
-            threads = []
-            for sign, x_off, y_off in self.panels:
-                t = threading.Thread(target=send_panel, args=(sign, x_off, y_off))
-                t.start()
-                threads.append(t)
-            for t in threads:
-                t.join()
+        """Send frames to all panels in parallel."""
+        threads = [threading.Thread(target=self._send_panel, args=(s, x, y)) for s, x, y in self.panels]
+        for t in threads: t.start()
+        for t in threads: t.join()
 
     def set_brightness(self, value: int):
-        """Set brightness on all panels (0-255)."""
         for sign, _, _ in self.panels:
-            sign.brightness = value
+            sign.set_brightness(value)
+
+    def set_sync_mode(self, enabled: bool):
+        for sign, _, _ in self.panels:
+            sign.set_sync_mode(enabled)
+
+    def sync(self):
+        """Broadcast sync command to all panels."""
+        self.broadcast_sock.sendto(b'LY\x00\x00', (self.broadcast_ip, self.port))
+
+    def send_synced(self):
+        """Send frames to all panels, then broadcast sync."""
+        self.send()
+        self.sync()
 
     def close(self):
-        """Close all panel connections."""
         for sign, _, _ in self.panels:
             sign.close()
-
-
-# Color name aliases
-BLACK = LEDSign.BLACK
-RED = LEDSign.RED
-GREEN = LEDSign.GREEN
-YELLOW = LEDSign.YELLOW
-BLUE = LEDSign.BLUE
-MAGENTA = LEDSign.MAGENTA
-CYAN = LEDSign.CYAN
-WHITE = LEDSign.WHITE
+        self.broadcast_sock.close()

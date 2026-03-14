@@ -1,55 +1,38 @@
-# LED Sign
+# LED Sign Controller
 
-Network-controlled LED panel driver for London Hackspace LED Tiles V2 (MBI5034-based, 64x16 RGB).
-
-The ESP32 connects to WiFi and receives frames over UDP from a Python controller. On boot, the display shows its IP address for easy connection.
+Network-controlled RGB LED panels using ESP32-C3 microcontrollers. Supports multiple panels in a grid configuration with 5 brightness levels per color channel (125 colors).
 
 ## Hardware
 
 ### Panel Specs
 
-- **Resolution**: 64×16 pixels (1024 RGB LEDs)
-- **Colors**: 3-bit (8 colors) - LEDs are on/off, brightness via PWM
+- **Resolution**: 64x16 pixels per panel
+- **Colors**: 5 levels per channel (125 colors total)
 - **Driver ICs**: MBI5034 (16-bit shift registers)
 - **Scan**: 1/4 scan multiplexing
-- **Power**: ~7A @ 5V per panel
+- **Power**: 5V, 2A+ per panel
 
 Reference: https://wiki.london.hackspace.org.uk/view/LED_tiles_V2
 
-### Wiring
+### Wiring (ESP32-C3)
 
-#### ESP32-C3
-
-| GPIO | Signal | Function |
-|------|--------|----------|
-| 2 | D1 | Data (top 8 rows) |
-| 3 | D2 | Data (bottom 8 rows) |
-| 4 | CLK | Clock |
-| 5 | LAT | Latch |
-| 6 | OE | Output Enable |
-| 7 | A0 | Address bit 0 |
-| 8 | A1 | Address bit 1 |
-
-#### Standard ESP32
-
-| GPIO | Signal | Function |
-|------|--------|----------|
-| 25 | D1 | Data (top 8 rows) |
-| 26 | D2 | Data (bottom 8 rows) |
-| 23 | CLK | Clock |
-| 22 | LAT | Latch |
-| 21 | OE | Output Enable |
-| 19 | A0 | Address bit 0 |
-| 18 | A1 | Address bit 1 |
+| GPIO | Function |
+|------|----------|
+| 8 | Data 1 (top rows) |
+| 1 | Data 2 (bottom rows) |
+| 4 | Clock |
+| 7 | Latch |
+| 2 | Output Enable |
+| 3 | Address A0 |
+| 6 | Address A1 |
 
 ### Power
 
-- Use a 5V 10A+ power supply connected directly to the panel
-- Connect all 8 Vcc pins on the panel
-- Share ground between PSU, panel, and ESP32
-- **Do not** power the panel through the ESP32
+- Use 5V 2A+ power supply per panel
+- Connect ground between PSU, panel, and ESP32
+- Do not power the panel through USB
 
-## ESP32 Setup
+## Firmware Setup
 
 ### 1. Configure WiFi
 
@@ -62,167 +45,214 @@ const char WIFI_PASS[] = "YourPassword";
 
 ### 2. Build & Upload
 
-Requires [PlatformIO](https://platformio.org/).
+Requires [PlatformIO](https://platformio.org/):
 
 ```bash
-# ESP32-C3
-pio run -e esp32c3 -t upload
-
-# Standard ESP32
-pio run -e esp32dev -t upload
+pio run -t upload
 ```
 
-### 3. Connect
+On boot, each panel displays its IP address. After 10 seconds idle, it shows the IP again.
 
-Open serial monitor to see status:
-
-```bash
-pio device monitor
-```
-
-On successful connection, the panel displays its IP address.
-
-### Serial Commands
-
-| Key | Action |
-|-----|--------|
-| `t` | Test pattern |
-| `c` | Clear display |
-| `s` | Show stats |
-| `i` | Show IP on display |
-| `0-9` | Set brightness |
-| `+/-` | Adjust brightness |
-
-## Python Controller
-
-### Install
+## Python Setup
 
 ```bash
 cd python
-pip install -r requirements.txt
+pip install pillow
 ```
 
-### Basic Usage
+### Configuration
+
+Create `displays.json` to define your panel layout:
+
+```json
+{
+    "brightness": 128,
+    "displays": [
+        {"ip": "192.168.1.100", "x": 0, "y": 0},
+        {"ip": "192.168.1.101", "x": 64, "y": 0},
+        {"ip": "192.168.1.102", "x": 0, "y": 16},
+        {"ip": "192.168.1.103", "x": 64, "y": 16}
+    ]
+}
+```
+
+This creates a 2x2 grid (128x32 pixels total).
+
+## Python Library
+
+### Single Panel
 
 ```python
-from ledsign import LEDSign, WHITE, RED, GREEN
+from ledsign import LEDSign
 
 sign = LEDSign("192.168.1.100")
-
-# Draw pixels
-sign.clear()
-sign.set_pixel(0, 0, RED)
-sign.draw_text(4, 4, "Hi!", WHITE)
+sign.set_pixel(0, 0, (4, 0, 0))  # Red at max brightness
+sign.set_pixel(1, 0, (2, 2, 0))  # Yellow at 50%
 sign.send()
-
-# Adjust brightness (0-255)
-sign.brightness = 128
+sign.close()
 ```
 
-### Scripts
-
-```bash
-# Test connection
-python test.py 192.168.1.100
-
-# Clock display
-python clock.py 192.168.1.100
-
-# Screen capture (mirror your monitor)
-python screencap.py 192.168.1.100
-python screencap.py 192.168.1.100 --region 100,100,128,32
-
-# Demos (matrix, fire, plasma, pong, etc.)
-python demos.py 192.168.1.100 matrix
-python demos.py 192.168.1.100 fire
-python demos.py 192.168.1.100 pong
-```
-
-### Available Demos
-
-| Demo | Description |
-|------|-------------|
-| `matrix` | Matrix rain effect |
-| `fire` | Animated fire |
-| `plasma` | Plasma waves |
-| `life` | Conway's Game of Life |
-| `starfield` | Flying through stars |
-| `wave` | Sine waves |
-| `clock` | Color-changing clock |
-| `scroller` | Scrolling text |
-| `spectrum` | Fake audio spectrum |
-| `pong` | Self-playing pong |
-
-### Multi-Panel Support
+### Multiple Panels
 
 ```python
 from ledsign import LEDSignArray
 
-# 2x1 array (128x16)
 panels = [
     ("192.168.1.100", 0, 0),
     ("192.168.1.101", 64, 0),
 ]
-array = LEDSignArray(panels)
+sign = LEDSignArray(panels)
+sign.set_pixel(65, 5, (0, 4, 0))  # Green on second panel
+sign.send()
+sign.close()
+```
 
-array.clear()
-array.draw_text(10, 4, "Wide Display!", WHITE)
-array.send()
+### Colors
+
+Values are 0-4 per channel:
+
+```python
+from ledsign import RED, GREEN, BLUE, WHITE, Color
+
+sign.set_pixel(0, 0, RED)              # Predefined color
+sign.set_pixel(1, 0, (4, 2, 0))        # Orange as tuple
+sign.set_pixel(2, 0, Color(1, 1, 1))   # Dim gray
+```
+
+### Images
+
+```python
+from PIL import Image
+
+img = Image.open("image.png")
+sign.load_image(img, dither=True)
+sign.send()
+```
+
+### Brightness
+
+```python
+sign.set_brightness(128)  # 0-255, affects all pixels
+```
+
+### Sync Mode (Multi-Panel)
+
+For synchronized updates across panels:
+
+```python
+sign = LEDSignArray(panels)
+sign.set_sync_mode(True)
+
+while True:
+    # Update buffer...
+    sign.send_synced()  # Sends to all, then broadcasts sync
+```
+
+## Scripts
+
+### Demos
+
+```bash
+python demos.py matrix      # Matrix rain
+python demos.py fire        # Animated fire
+python demos.py plasma      # Plasma waves
+python demos.py starfield   # Flying stars
+python demos.py spectrum    # Audio spectrum (fake)
+python demos.py pong        # Auto-playing pong
+python demos.py gradient    # Color test
+python demos.py life        # Game of Life
+python demos.py wave        # Sine waves
+python demos.py clock       # Digital clock
+python demos.py scroller    # Scrolling text
+```
+
+Options:
+```bash
+python demos.py matrix --ip=192.168.1.100         # Single panel
+python demos.py matrix --config=my_config.json    # Custom config
+```
+
+### GIF Player
+
+```bash
+python gifplayer.py animation.gif
+python gifplayer.py animation.gif --loop=3        # Play 3 times
+python gifplayer.py animation.gif --speed=2.0     # Double speed
+python gifplayer.py animation.gif --scale=fill    # fill/fit/stretch
+```
+
+### Plasma Effect
+
+```bash
+python plasma.py
+python plasma.py --duration=30
+python plasma.py --ip=192.168.1.100
+```
+
+### Snake Game
+
+```bash
+python snake.py
+```
+
+Controls: Arrow keys or WASD
+
+### FPS Test
+
+```bash
+python fpstest.py
+python fpstest.py --duration=10
 ```
 
 ## Protocol
 
-### Frame Packet (388 bytes)
+UDP port 5000.
 
-```
-Bytes 0-1:   Magic "LS"
-Bytes 2-3:   Frame number (uint16 LE)
-Bytes 4-387: Pixel data (384 bytes)
-```
+### Frame Packet (L5) - 1028 bytes
 
-Pixels are packed at 3 bits each (R=bit0, G=bit1, B=bit2), row-major order.
+| Offset | Size | Description |
+|--------|------|-------------|
+| 0-1 | 2 | Magic "L5" |
+| 2-3 | 2 | Frame number (uint16 LE) |
+| 4-1027 | 1024 | Pixel data |
 
-### Brightness Packet (4 bytes)
+Pixel encoding: `r*25 + g*5 + b` where r,g,b are 0-4.
 
-```
-Bytes 0-1: Magic "LB"
-Byte 2:    Brightness (0-255)
-Byte 3:    Reserved
-```
+### Brightness (LB) - 4 bytes
 
-### UDP Port
+| Offset | Size | Description |
+|--------|------|-------------|
+| 0-1 | 2 | Magic "LB" |
+| 2 | 1 | Brightness 0-255 |
+| 3 | 1 | Reserved |
 
-Default: `5000`
+### Sync Mode (LM) - 4 bytes
+
+| Offset | Size | Description |
+|--------|------|-------------|
+| 0-1 | 2 | Magic "LM" |
+| 2 | 1 | 0=immediate, 1=sync |
+| 3 | 1 | Reserved |
+
+### Sync Command (LY) - 4 bytes
+
+`LY\x00\x00` - Display buffered frame. Use broadcast (x.x.x.255) to sync all panels.
 
 ## How It Works
 
-### ESP32 Firmware
+### Display Refresh
 
-1. **Boot**: Connects to WiFi, displays IP address on panel
-2. **Refresh Loop**: Timer ISR runs at 400Hz, cycling through 4 row banks
-3. **Network**: Main loop polls UDP for incoming frames
-4. **Brightness**: OE pin PWM controls global brightness
+The panel uses 1/4 scan with time-division multiplexing for brightness levels:
 
-### Panel Data Format
+1. Timer ISR cycles through 4 banks × 4 brightness levels
+2. For each level, pixels with brightness >= threshold are lit
+3. Variable timing per level creates perceived brightness differences
 
-The panel uses 1/4 scan multiplexing. Each refresh cycle:
+### Data Format
 
-1. Disable output (OE high)
-2. Clock 384 bits into shift registers (D1 for top half, D2 for bottom)
-3. Set address lines (A0, A1) to select row pair
-4. Latch data
-5. Enable output (OE low)
-
-Data is organized as 8 groups of 48 bits:
-```
-For each 8-pixel group:
-  [8 bits Blue, Row A ]
-  [8 bits Blue, Row B ]
-  [8 bits Green, Row A]
-  [8 bits Green, Row B]
-  [8 bits Red, Row A  ]
-  [8 bits Red, Row B  ]
-```
+Each refresh cycle shifts 384 bits per data line:
+- 8 groups of 48 bits
+- Order: Blue A, Blue B, Green A, Green B, Red A, Red B
 
 Row mapping per bank:
 | Bank | D1 Rows | D2 Rows |
@@ -232,42 +262,15 @@ Row mapping per bank:
 | 2 | 2, 6 | 10, 14 |
 | 3 | 3, 7 | 11, 15 |
 
-## Colors
-
-| Color | R | G | B | Value |
-|-------|---|---|---|-------|
-| Black | 0 | 0 | 0 | 0 |
-| Red | 1 | 0 | 0 | 1 |
-| Green | 0 | 1 | 0 | 2 |
-| Yellow | 1 | 1 | 0 | 3 |
-| Blue | 0 | 0 | 1 | 4 |
-| Magenta | 1 | 0 | 1 | 5 |
-| Cyan | 0 | 1 | 1 | 6 |
-| White | 1 | 1 | 1 | 7 |
-
 ## Troubleshooting
 
-### WiFi Won't Connect
+**No display**: Check WiFi credentials, verify IP via serial monitor
 
-- ESP32 only supports 2.4GHz
-- Check password (special characters are OK)
-- Ensure router uses WPA2 (not WPA3)
+**Flickering**: Reduce brightness, check power supply
 
-### No Display Output
+**Laggy**: Run `fpstest.py` - expect 200+ fps network, 50+ fps with rendering
 
-- Check wiring, especially ground
-- Verify 5V power to panel
-- Run test pattern via serial (`t`)
-
-### Wrong Colors/Garbled
-
-- Check CLK/LAT/OE connections
-- Ensure adequate power supply
-
-## References
-
-- [LED Tiles V2 Wiki](https://wiki.london.hackspace.org.uk/view/LED_tiles_V2)
-- [JonRussell00/LEDpanels](https://github.com/JonRussell00/LEDpanels) - Original Arduino implementation
+**Out of sync**: Use `set_sync_mode(True)` and `send_synced()`
 
 ## License
 
