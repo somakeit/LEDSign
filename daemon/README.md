@@ -54,6 +54,8 @@ Copy `config.example.json` to `config.json` (it's gitignored) and change what yo
 | `brightness` | from displays file, else 128 | Starting brightness (`state.json` overrides it after the first change) |
 | `udp_port` | `5000` | Panel UDP port |
 | `sync` | `false` | Use the panels' sync mode (buffer, then broadcast `LY`) |
+| `protocol` | `L5` | `L6` sends 32 levels per channel (needs the current firmware); `L5` sends 5 levels and works with any firmware |
+| `gamma` | `2.2` | `L6` only: gamma correction from 8-bit colour to the panels' linear levels. Higher = darker mid-tones |
 | `font` | auto | Path to a `.ttf`. Default: DejaVu Sans / Arial / Pillow's built-in |
 | `state_file` | `state.json` | Where settings are saved. `null` disables saving |
 | `default_plugin` | `worldclock` | Plugin used when there's no saved state |
@@ -79,7 +81,7 @@ The daemon sends a frame every 1/fps seconds even when nothing changes. That sto
 
 ## API
 
-Any colour can be given as `"#ff8000"`, `"#f80"`, `"orange"`, `"255,128,0"` or `[255, 128, 0]`. The panels have 5 levels per channel (125 colours), so colours are snapped to the nearest one.
+Any colour can be given as `"#ff8000"`, `"#f80"`, `"orange"`, `"255,128,0"` or `[255, 128, 0]`. The panels have 5 levels per channel with `protocol: L5`, or 32 with `L6`, so colours are snapped to the nearest one.
 
 | Method & path | Body | What it does |
 |---|---|---|
@@ -231,7 +233,7 @@ curl -X POST $SIGN/api/plugin -H 'Content-Type: application/json' \
 **`render(img, t)`**
 - `img` is a new black Pillow `RGB` image the size of the **content area**: the display minus the border, so 124×28 for a 128×32 display with a 2-LED border. Draw on it with Pillow (`ImageDraw`, `paste`, …) or the helpers below. Always use `img.size` rather than assuming a size, because the user can change the border at any time.
 - `t` is `time.monotonic()` in seconds. Use it for animation: save `t` on the first frame and work from the time since then. For clock time, use `datetime.now()`.
-- Draw with normal 0–255 colours. They're snapped to the panels' 5 levels when the frame is sent.
+- Draw with normal 0–255 colours. They're snapped to the panels' levels (5 or 32 per channel) when the frame is sent.
 - `render` is called on the render thread `fps` times a second (default 30), so keep it fast. Do slow work, such as fetching data from the web, in your own background thread, and have `render` draw the latest result. If `render` raises an exception, the error is logged (at most every 30 s) and "plugin error" is shown in place of the plugin.
 - While a message is showing, `render` isn't called.
 
@@ -259,7 +261,7 @@ The API applies a change in this order: it converts each value with its `Param`,
 | `draw_text(img, (x, y), text, font, color)` | Text with its top-left at `(x, y)` |
 | `text_width(font, text)` | Width in pixels |
 
-All text is drawn without anti-aliasing. With only 5 brightness levels per channel, smoothed edges look blurry on the panels.
+All text is drawn without anti-aliasing. At the panels' resolution, smoothed edges look blurry.
 
 ### Tips
 - Use `--virtual 128x32` (or `64x16` for a single panel) and the live view while you develop. A plugin that fails to import is logged at start-up and skipped; the daemon keeps running.

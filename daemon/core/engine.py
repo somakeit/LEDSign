@@ -16,7 +16,7 @@ from .colors import parse_color, to_hex
 from .gfx import Fonts, draw_text_box
 from .messages import Message, MessageQueue
 from .plugin import Plugin
-from .transport import Transport, snap_image
+from .transport import Transport
 
 log = logging.getLogger(__name__)
 
@@ -165,8 +165,8 @@ class Engine:
             }
 
     def preview(self) -> Image.Image:
-        """The last frame as it looks on the panels (5 levels per channel)."""
-        return snap_image(self.last_frame)
+        """The last frame as it looks on the panels."""
+        return self.transport.snap(self.last_frame)
 
     # ----- render loop -------------------------------------------------------
 

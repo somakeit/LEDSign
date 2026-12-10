@@ -29,29 +29,31 @@
 // Panel geometry. Rows are split into 4 banks (selected by A0/A1); each bank
 // drives 4 rows: two on D1 (row bank, bank+4) and two on D2 (bank+8, bank+12).
 #define NUM_BANKS       4
-#define NUM_LEVELS      CHANNEL_MAX
+#define NUM_PLANES      BCM_BITS
 #define SUBROWS         6   // B(A), B(B), G(A), G(B), R(A), R(B)
 #define SHIFT_BYTES     (PANEL_WIDTH * SUBROWS / 8)   // 48 bytes per data line per bank
 
-// On-time of each level in microseconds at full brightness. Value v lights
-// levels 0..v-1, so channel brightness is the running sum: 120, 270, 490, 990.
-static const DRAM_ATTR uint16_t levelTimings[NUM_LEVELS] = {120, 150, 220, 500};
+// On-time of plane 0 at full brightness; plane p is on for BCM_BASE_US << p.
+// The default keeps the total on-time per bank at about 990 us, as before.
+#ifndef BCM_BASE_US
+#define BCM_BASE_US     (990 / ((1 << BCM_BITS) - 1))
+#endif
 
 // Below this an on-time is busy-waited inside the interrupt rather than timed,
 // and the interrupt then waits this long before firing again.
 #define MIN_TIMER_US    20
 
-uint8_t panelPixels[PANEL_HEIGHT][PANEL_WIDTH];
+uint16_t panelPixels[PANEL_HEIGHT][PANEL_WIDTH];
 
 // Double-buffered shift data: the ISR reads displayBuffer, conversion writes the other.
-static uint8_t serialD1[2][NUM_LEVELS][NUM_BANKS][SHIFT_BYTES];
-static uint8_t serialD2[2][NUM_LEVELS][NUM_BANKS][SHIFT_BYTES];
+static uint8_t serialD1[2][NUM_PLANES][NUM_BANKS][SHIFT_BYTES];
+static uint8_t serialD2[2][NUM_PLANES][NUM_BANKS][SHIFT_BYTES];
 static volatile uint8_t displayBuffer = 0;
 static uint8_t writeBuffer = 1;
 static bool swapPending = false;
 
 static volatile uint8_t currentBank = 0;
-static volatile uint8_t currentLevel = 0;
+static volatile uint8_t currentPlane = 0;
 static volatile uint8_t brightness = 255;
 static hw_timer_t *refreshTimer = NULL;
 
@@ -69,10 +71,10 @@ static void IRAM_ATTR onRefreshTimer() {
 
     uint8_t buf = displayBuffer;
     uint8_t bank = currentBank;
-    uint8_t level = currentLevel;
+    uint8_t plane = currentPlane;
 
-    const uint8_t *d1 = serialD1[buf][level][bank];
-    const uint8_t *d2 = serialD2[buf][level][bank];
+    const uint8_t *d1 = serialD1[buf][plane][bank];
+    const uint8_t *d2 = serialD2[buf][plane][bank];
 
     for (uint8_t byteIdx = 0; byteIdx < SHIFT_BYTES; byteIdx++) {
         uint8_t d1Byte = d1[byteIdx];
@@ -97,7 +99,7 @@ static void IRAM_ATTR onRefreshTimer() {
 
     // The timer is restarted after shifting, so the on-time is exact and
     // doesn't depend on how long the shift took. Brightness 0 gives 0 (dark).
-    uint32_t onTime = (levelTimings[level] * (brightness + 1u)) >> 8;
+    uint32_t onTime = ((BCM_BASE_US << plane) * (brightness + 1u)) >> 8;
     if (onTime >= MIN_TIMER_US) {
         GPIO_CLR(PIN_OE);  // OE is raised again at the start of the next interrupt
         setNextInterrupt(onTime);
@@ -111,40 +113,42 @@ static void IRAM_ATTR onRefreshTimer() {
         setNextInterrupt(MIN_TIMER_US);
     }
 
-    if (++level >= NUM_LEVELS) {
-        level = 0;
+    if (++plane >= NUM_PLANES) {
+        plane = 0;
         if (++bank >= NUM_BANKS) bank = 0;
     }
-    currentLevel = level;
+    currentPlane = plane;
     currentBank = bank;
 }
 
-// Build the shift data for every level and bank from panelPixels.
+// Build the shift data for every plane and bank from panelPixels.
 static void convertToSerial(uint8_t buf) {
     memset(serialD1[buf], 0, sizeof(serialD1[0]));
     memset(serialD2[buf], 0, sizeof(serialD2[0]));
 
     for (int bank = 0; bank < NUM_BANKS; bank++) {
         // [half]: 0 = row A, 1 = row B
-        const uint8_t *rowD1[2] = { panelPixels[bank],     panelPixels[bank + 4] };
-        const uint8_t *rowD2[2] = { panelPixels[bank + 8], panelPixels[bank + 12] };
+        const uint16_t *rowD1[2] = { panelPixels[bank],     panelPixels[bank + 4] };
+        const uint16_t *rowD2[2] = { panelPixels[bank + 8], panelPixels[bank + 12] };
 
         for (int x = 0; x < PANEL_WIDTH; x++) {
             int group = x >> 3;
             uint8_t bit = 0x80 >> (x & 7);
 
             for (int half = 0; half < 2; half++) {
-                uint8_t p1 = rowD1[half][x], p2 = rowD2[half][x];
-                // Shift order within a group is B, G, R
-                uint8_t c1[3] = { (uint8_t)(p1 % 5), (uint8_t)((p1 % 25) / 5), (uint8_t)(p1 / 25) };
-                uint8_t c2[3] = { (uint8_t)(p2 % 5), (uint8_t)((p2 % 25) / 5), (uint8_t)(p2 / 25) };
+                uint16_t p1 = rowD1[half][x], p2 = rowD2[half][x];
+                // Shift order within a group is B, G, R. Keep the top BCM_BITS of each channel.
+                uint8_t c1[3] = { (uint8_t)((p1 & 31) >> (5 - BCM_BITS)), (uint8_t)(((p1 >> 5) & 31) >> (5 - BCM_BITS)),
+                                  (uint8_t)(((p1 >> 10) & 31) >> (5 - BCM_BITS)) };
+                uint8_t c2[3] = { (uint8_t)((p2 & 31) >> (5 - BCM_BITS)), (uint8_t)(((p2 >> 5) & 31) >> (5 - BCM_BITS)),
+                                  (uint8_t)(((p2 >> 10) & 31) >> (5 - BCM_BITS)) };
 
                 for (int ch = 0; ch < 3; ch++) {
                     int byteIdx = group * SUBROWS + ch * 2 + half;
-                    for (int level = 0; level < c1[ch] && level < NUM_LEVELS; level++)
-                        serialD1[buf][level][bank][byteIdx] |= bit;
-                    for (int level = 0; level < c2[ch] && level < NUM_LEVELS; level++)
-                        serialD2[buf][level][bank][byteIdx] |= bit;
+                    for (int plane = 0; plane < NUM_PLANES; plane++) {
+                        if (c1[ch] & (1 << plane)) serialD1[buf][plane][bank][byteIdx] |= bit;
+                        if (c2[ch] & (1 << plane)) serialD2[buf][plane][bank][byteIdx] |= bit;
+                    }
                 }
             }
         }
@@ -168,11 +172,11 @@ void panelBegin() {
 #if ESP_ARDUINO_VERSION_MAJOR >= 3
     refreshTimer = timerBegin(1000000);
     timerAttachInterrupt(refreshTimer, &onRefreshTimer);
-    timerAlarm(refreshTimer, levelTimings[0], true, 0);
+    timerAlarm(refreshTimer, BCM_BASE_US, true, 0);
 #else
     refreshTimer = timerBegin(0, 80, true);  // 1 MHz
     timerAttachInterrupt(refreshTimer, &onRefreshTimer, true);
-    timerAlarmWrite(refreshTimer, levelTimings[0], true);
+    timerAlarmWrite(refreshTimer, BCM_BASE_US, true);
     timerAlarmEnable(refreshTimer);
 #endif
 }
@@ -183,7 +187,7 @@ void panelClear() {
 
 void panelSetPixel(int x, int y, uint8_t r, uint8_t g, uint8_t b) {
     if (x >= 0 && x < PANEL_WIDTH && y >= 0 && y < PANEL_HEIGHT)
-        panelPixels[y][x] = packPixel(r, g, b);
+        panelPixels[y][x] = rgb555(r, g, b);
 }
 
 void panelShow(bool swap) {

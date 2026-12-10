@@ -1,8 +1,8 @@
 """Colour parsing and quantisation.
 
-The API and plugins work in ordinary 8-bit RGB (0-255). The panels only
-have 5 levels per channel (0-4, 125 colours in total), so every colour is
-snapped to the nearest level when a frame is sent.
+The API and plugins work in ordinary 8-bit RGB (0-255). The panels have
+5 levels per channel with the L5 protocol, or 32 with L6, so every colour
+is snapped to the nearest level when a frame is sent (see transport.py).
 """
 
 from __future__ import annotations

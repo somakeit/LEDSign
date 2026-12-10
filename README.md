@@ -1,6 +1,6 @@
 # LED Sign Controller
 
-Network-controlled RGB LED panels using ESP32-C3 microcontrollers. Supports multiple panels in a grid configuration with 5 brightness levels per color channel (125 colors).
+Network-controlled RGB LED panels using ESP32-C3 microcontrollers. Supports multiple panels in a grid configuration with 32 brightness levels per color channel (the older 5-level frame format is still accepted).
 
 ## Hardware
 
@@ -220,7 +220,23 @@ python fpstest.py --duration=10
 
 UDP port 5000.
 
+### Half-Frame Packet (L6) - 1030 bytes
+
+32 levels per channel. Each frame is sent as two packets, because a whole one would not fit in one UDP packet. The panel shows the frame once both halves with the same frame number have arrived.
+
+| Offset | Size | Description |
+|--------|------|-------------|
+| 0-1 | 2 | Magic "L6" |
+| 2-3 | 2 | Frame number (uint16 LE), the same for both halves |
+| 4 | 1 | Part: 0 = rows 0-7, 1 = rows 8-15 |
+| 5 | 1 | Reserved (0) |
+| 6-1029 | 1024 | 512 pixels, row by row, each a uint16 LE: `r << 10 \| g << 5 \| b`, r,g,b 0-31 |
+
+The levels are linear in light output, so senders should gamma-correct 8-bit colour first (the daemon uses `31 * (v/255)^2.2`).
+
 ### Frame Packet (L5) - 1028 bytes
+
+The original 5-level format, still accepted. Levels 0-4 are shown as 0, 4, 8, 15 and 31 out of 31.
 
 | Offset | Size | Description |
 |--------|------|-------------|
@@ -258,11 +274,13 @@ A panel forgets sync mode when it reboots, so senders should re-send `LM` now an
 
 ### Display Refresh
 
-The panel uses 1/4 scan with time-division multiplexing for brightness levels:
+The panel uses 1/4 scan with binary-coded modulation for brightness levels:
 
-1. Timer ISR cycles through 4 banks × 4 brightness levels
-2. For each level, pixels with brightness >= threshold are lit
-3. Variable timing per level creates perceived brightness differences
+1. Timer ISR cycles through 4 banks × 5 bit planes
+2. Plane *p* is lit for 31 µs × 2^*p* (31, 62, 124, 248, 496 µs) and shows bit *p* of each channel
+3. So a channel value of 0-31 is lit for that many 31 µs units per bank
+
+`BCM_BITS` (1-5) and `BCM_BASE_US` can be set with `build_flags` to trade levels for refresh rate.
 
 ### Data Format
 

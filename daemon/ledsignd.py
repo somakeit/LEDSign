@@ -39,6 +39,8 @@ DEFAULTS = {
     "brightness": None,
     "udp_port": 5000,
     "sync": False,
+    "protocol": "L5",
+    "gamma": 2.2,
     "font": None,
     "state_file": "state.json",
     "default_plugin": "worldclock",
@@ -94,12 +96,13 @@ def main() -> None:
 
     if args.virtual:
         w, h = (int(v) for v in args.virtual.lower().split("x"))
-        transport = VirtualTransport(w, h)
+        transport = VirtualTransport(w, h, protocol=config["protocol"], gamma=config["gamma"])
         file_brightness = None
         log.info("Virtual %dx%d display (nothing is sent to hardware)", w, h)
     else:
         panels, file_brightness = load_panels(config, base)
-        transport = UDPTransport(panels, port=config["udp_port"], sync=config["sync"])
+        transport = UDPTransport(panels, port=config["udp_port"], sync=config["sync"],
+                                 protocol=config["protocol"], gamma=config["gamma"])
         log.info("Display %dx%d from %d panel(s)", transport.width, transport.height, len(panels))
 
     fonts = Fonts(config["font"])

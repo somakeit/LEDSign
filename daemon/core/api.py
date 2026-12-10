@@ -15,7 +15,7 @@ from PIL import Image
 from .engine import Engine
 
 Color = Union[str, List[int]]
-COLOR_HELP = 'A colour: "#ff8000", "#f80", "orange", "255,128,0" or [255, 128, 0]. Snapped to the 125 colours the panels can show.'
+COLOR_HELP = 'A colour: "#ff8000", "#f80", "orange", "255,128,0" or [255, 128, 0]. Snapped to the nearest colour the panels can show.'
 
 
 class BrightnessIn(BaseModel):

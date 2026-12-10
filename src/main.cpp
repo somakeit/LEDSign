@@ -1,9 +1,13 @@
 /**
  * ESP32 LED Sign Driver
- * 64x16 RGB panel, 5 values per channel (0-4), UDP control.
+ * 64x16 RGB panel, 32 values per channel (0-31), UDP control.
  *
  * Packets (all start with 'L'):
- *   L5 <frame# lo> <frame# hi> <1024 pixels>   Frame, pixel = r*25 + g*5 + b
+ *   L6 <frame# lo> <frame# hi> <part> <0> <512 pixels>
+ *                                              Half a frame: part 0 = rows 0-7,
+ *                                              part 1 = rows 8-15. Pixel = uint16
+ *                                              LE RGB555 (r << 10 | g << 5 | b)
+ *   L5 <frame# lo> <frame# hi> <1024 pixels>   Old 5-level frame, pixel = r*25 + g*5 + b
  *   LB <brightness>                            0 = off, 255 = full
  *   LM <0|1>                                   Sync mode off/on
  *   LY                                         Sync: show the buffered frame
@@ -29,12 +33,17 @@ const unsigned long SYNC_TIMEOUT_MS = 200;    // Show a buffered frame anyway if
 const int MAX_PACKETS_PER_LOOP      = 8;      // Bound the work per loop so OTA and WiFi stay serviced
 const int FRAME_REORDER_WINDOW      = 32;     // Frames up to this far behind the last one are dropped
 
-const int FRAME_HEADER_LEN = 4;  // 'L', '5', frame number (2 bytes, little-endian)
-const int FRAME_PACKET_LEN = FRAME_HEADER_LEN + PANEL_PIXELS;
+const int L5_HEADER_LEN  = 4;   // 'L', '5', frame number (2 bytes, little-endian)
+const int L5_PACKET_LEN  = L5_HEADER_LEN + PANEL_PIXELS;
+const int L6_HEADER_LEN  = 6;   // 'L', '6', frame number (2 bytes, LE), part, reserved
+const int L6_PARTS       = 2;
+const int L6_PART_ROWS   = PANEL_HEIGHT / L6_PARTS;
+const int L6_PACKET_LEN  = L6_HEADER_LEN + PANEL_WIDTH * L6_PART_ROWS * 2;
+const int MAX_PACKET_LEN = L6_PACKET_LEN;
 
 // Network
 WiFiUDP udp;
-uint8_t packetBuffer[FRAME_PACKET_LEN + 64];
+uint8_t packetBuffer[MAX_PACKET_LEN + 64];
 char hostname[24];
 bool wifiConnected = false;
 bool otaStarted = false;
@@ -47,7 +56,9 @@ bool newFrame = false;         // panelPixels holds a received frame not yet con
 bool frameReady = false;       // Sync mode: a converted frame is waiting for LY
 unsigned long frameReadyTime = 0;
 bool haveFrameNum = false;
-uint16_t lastFrameNum = 0;
+uint16_t lastFrameNum = 0;     // Last complete frame
+uint16_t assemblingNum = 0;    // L6 frame whose parts are arriving
+uint8_t partsReceived = 0;     // Bit per L6 part of assemblingNum
 
 // Idle timeout
 unsigned long lastFrameTime = 0;
@@ -58,6 +69,7 @@ bool showingIP = true;
 // Show the drawing buffer straight away, discarding any frame waiting for sync
 void showStatusScreen() {
     newFrame = false;
+    partsReceived = 0;
     frameReady = false;
     panelShow(true);
 }
@@ -78,7 +90,7 @@ void drawIPAddress(const char* ip) {
             for (int col = 0; col < 3; col++) {
                 uint8_t line = pgm_read_byte(&font3x5[idx + col]);
                 for (int row = 0; row < 5; row++) {
-                    if (line & (1 << row)) panelSetPixel(x + col, 6 + row, 0, 4, 0);
+                    if (line & (1 << row)) panelSetPixel(x + col, 6 + row, 0, CHANNEL_MAX, 0);
                 }
             }
         }
@@ -90,7 +102,7 @@ void drawIPAddress(const char* ip) {
 // Shown while WiFi is down: three dim red dots in the middle of the panel
 void drawNoWiFi() {
     panelClear();
-    for (int i = 0; i < 3; i++) panelSetPixel(28 + i * 4, 8, 2, 0, 0);
+    for (int i = 0; i < 3; i++) panelSetPixel(28 + i * 4, 8, 8, 0, 0);
     showStatusScreen();
 }
 
@@ -117,24 +129,66 @@ void showReadyFrame() {
     }
 }
 
-void handleFrame(const uint8_t* data, int len) {
-    if (len < FRAME_PACKET_LEN) return;
+// Duplicates and frames that arrive out of order are dropped. A big jump
+// backwards is taken as the sender restarting, and accepted.
+bool isStaleFrame(uint16_t num) {
+    if (!haveFrameNum) return false;
+    int16_t diff = (int16_t)(num - lastFrameNum);
+    return diff <= 0 && diff > -FRAME_REORDER_WINDOW;
+}
 
-    // Drop duplicates and frames that arrive out of order. A big jump backwards
-    // is taken as the sender restarting, and accepted.
-    uint16_t num = data[2] | (data[3] << 8);
-    if (haveFrameNum) {
-        int16_t diff = (int16_t)(num - lastFrameNum);
-        if (diff <= 0 && diff > -FRAME_REORDER_WINDOW) return;
-    }
+void frameComplete(uint16_t num) {
     lastFrameNum = num;
     haveFrameNum = true;
-
-    // Out-of-range bytes are clamped to full brightness when converted
-    memcpy(panelPixels, data + FRAME_HEADER_LEN, PANEL_PIXELS);
+    partsReceived = 0;
     newFrame = true;
     lastFrameTime = millis();
     showingIP = false;
+}
+
+// L5 levels 0-4 -> 5-bit values with about the same on-times as the old
+// firmware's 120/270/490/990 us
+const uint8_t L5_TO_5BIT[5] = {0, 4, 8, 15, 31};
+
+void handleFrameL5(const uint8_t* data, int len) {
+    if (len < L5_PACKET_LEN) return;
+    uint16_t num = data[2] | (data[3] << 8);
+    if (isStaleFrame(num)) return;
+
+    commitFrame();  // Don't overwrite a complete frame that hasn't been converted
+    const uint8_t* p = data + L5_HEADER_LEN;
+    for (int y = 0; y < PANEL_HEIGHT; y++) {
+        for (int x = 0; x < PANEL_WIDTH; x++) {
+            uint8_t v = *p++;
+            uint8_t r = v / 25;
+            if (r > 4) r = 4;  // Out-of-range bytes show as full red
+            panelPixels[y][x] = rgb555(L5_TO_5BIT[r], L5_TO_5BIT[(v % 25) / 5], L5_TO_5BIT[v % 5]);
+        }
+    }
+    frameComplete(num);
+}
+
+void handleFrameL6(const uint8_t* data, int len) {
+    if (len < L6_PACKET_LEN) return;
+    uint16_t num = data[2] | (data[3] << 8);
+    uint8_t part = data[4];
+    if (part >= L6_PARTS || isStaleFrame(num)) return;
+
+    if (partsReceived == 0 || num != assemblingNum) {
+        // Start of a new frame. Any parts of an older one are abandoned.
+        commitFrame();
+        assemblingNum = num;
+        partsReceived = 0;
+    }
+
+    const uint8_t* p = data + L6_HEADER_LEN;
+    for (int y = part * L6_PART_ROWS; y < (part + 1) * L6_PART_ROWS; y++) {
+        for (int x = 0; x < PANEL_WIDTH; x++, p += 2) {
+            panelPixels[y][x] = (p[0] | (p[1] << 8)) & 0x7FFF;
+        }
+    }
+    partsReceived |= 1 << part;
+    if (partsReceived == (1 << L6_PARTS) - 1) frameComplete(num);
 }
 
 void handlePacket(const uint8_t* data, int len) {
@@ -154,8 +208,11 @@ void handlePacket(const uint8_t* data, int len) {
                 if (!syncMode) showReadyFrame();
             }
             break;
-        case '5': // Frame
-            handleFrame(data, len);
+        case '6': // Half frame, 32 levels
+            handleFrameL6(data, len);
+            break;
+        case '5': // Frame, 5 levels
+            handleFrameL5(data, len);
             break;
     }
 }
