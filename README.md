@@ -36,11 +36,11 @@ Reference: https://wiki.london.hackspace.org.uk/view/LED_tiles_V2
 
 ### 1. Configure WiFi
 
-Edit `src/main.cpp`:
+Copy `src/secrets.example.h` to `src/secrets.h` (git-ignored) and fill it in:
 
 ```cpp
-const char WIFI_SSID[] = "YourNetwork";
-const char WIFI_PASS[] = "YourPassword";
+#define WIFI_SSID "YourNetwork"
+#define WIFI_PASS "YourPassword"
 ```
 
 ### 2. Build & Upload
@@ -52,6 +52,18 @@ pio run -t upload
 ```
 
 On boot, each panel displays its IP address. After 10 seconds idle, it shows the IP again.
+
+## Daemon (web UI + API)
+
+`daemon/` runs as a service that drives the sign continuously. It gives you a web control page, a coloured border around the edge, plugins (world clock, text, …), timed scrolling messages and an HTTP API. It reads the panel layout from `python/displays.json`.
+
+```bash
+cd daemon
+pip install -r requirements.txt
+python ledsignd.py            # then open http://<host>:8080/
+```
+
+See [daemon/README.md](daemon/README.md) for the API, running it as a service, and writing plugins.
 
 ## Python Setup
 
@@ -218,12 +230,14 @@ UDP port 5000.
 
 Pixel encoding: `r*25 + g*5 + b` where r,g,b are 0-4.
 
+The panel drops duplicate frames and frames up to 32 behind the last one it showed (late UDP packets). A bigger jump backwards is treated as the sender restarting. The frame counter resets after 10 s without frames.
+
 ### Brightness (LB) - 4 bytes
 
 | Offset | Size | Description |
 |--------|------|-------------|
 | 0-1 | 2 | Magic "LB" |
-| 2 | 1 | Brightness 0-255 |
+| 2 | 1 | Brightness 0-255 (0 = off) |
 | 3 | 1 | Reserved |
 
 ### Sync Mode (LM) - 4 bytes
@@ -236,7 +250,9 @@ Pixel encoding: `r*25 + g*5 + b` where r,g,b are 0-4.
 
 ### Sync Command (LY) - 4 bytes
 
-`LY\x00\x00` - Display buffered frame. Use broadcast (x.x.x.255) to sync all panels.
+`LY\x00\x00` - Display buffered frame. Use broadcast (x.x.x.255) to sync all panels. If no `LY` arrives within 200 ms of a frame, the panel shows the frame anyway.
+
+A panel forgets sync mode when it reboots, so senders should re-send `LM` now and then (the daemon does every 2 s).
 
 ## How It Works
 

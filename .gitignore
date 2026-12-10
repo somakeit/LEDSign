@@ -3,3 +3,14 @@
 .vscode/c_cpp_properties.json
 .vscode/launch.json
 .vscode/ipch
+
+# Firmware WiFi credentials (see src/secrets.example.h)
+src/secrets.h
+
+# daemon runtime files
+daemon/config.json
+daemon/state.json
+daemon/state.json.tmp
+daemon/*.log
+daemon/.venv/
+__pycache__/

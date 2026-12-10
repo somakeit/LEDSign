@@ -1,0 +1,419 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LED Sign</title>
+<style>
+  :root {
+    --bg: #0f1115; --card: #181b22; --line: #2a2f3a; --text: #e6e8ee; --muted: #8b93a5;
+    --accent: #ff8a3d; --danger: #ff5a5a; --ok: #3ddc84; --radius: 10px;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text);
+         font: 15px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  header { display: flex; align-items: center; gap: 12px; padding: 14px 20px; border-bottom: 1px solid var(--line); }
+  header h1 { font-size: 18px; margin: 0; font-weight: 600; }
+  header .status { margin-left: auto; font-size: 13px; color: var(--muted); display: flex; align-items: center; gap: 6px; }
+  header .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
+  header .dot.on { background: var(--ok); } header .dot.off { background: var(--danger); }
+  header a { color: var(--muted); font-size: 13px; }
+  main { max-width: 1100px; margin: 0 auto; padding: 20px; display: grid; gap: 16px;
+         grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); padding: 16px; }
+  .card.wide { grid-column: 1 / -1; }
+  .card h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin: 0 0 12px; font-weight: 600; }
+  #preview { width: 100%; display: block; background: #050505; border-radius: 6px; }
+  .preview-info { font-size: 13px; color: var(--muted); margin-top: 8px; display: flex; gap: 16px; flex-wrap: wrap; }
+  label.field { display: block; margin-bottom: 12px; }
+  label.field > span { display: block; font-size: 13px; color: var(--muted); margin-bottom: 4px; }
+  .help { font-size: 12px; color: var(--muted); margin-top: 3px; }
+  input[type=text], input[type=number], select, textarea {
+    width: 100%; padding: 8px 10px; background: var(--bg); color: var(--text);
+    border: 1px solid var(--line); border-radius: 6px; font: inherit; }
+  textarea { resize: vertical; min-height: 60px; }
+  input:focus, select:focus, textarea:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
+  input[type=color] { width: 44px; height: 34px; padding: 2px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); cursor: pointer; }
+  input[type=range] { width: 100%; accent-color: var(--accent); }
+  input[type=checkbox] { accent-color: var(--accent); width: 18px; height: 18px; vertical-align: middle; }
+  button { padding: 8px 14px; border-radius: 6px; border: 1px solid var(--line); background: #232833; color: var(--text); font: inherit; cursor: pointer; }
+  button:hover { border-color: var(--muted); }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #111; font-weight: 600; }
+  button.danger { color: var(--danger); }
+  button.small { padding: 3px 8px; font-size: 13px; }
+  .row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+  .row > .grow { flex: 1; min-width: 120px; }
+  .seg { display: inline-flex; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
+  .seg button { border: 0; border-radius: 0; background: transparent; padding: 6px 12px; }
+  .seg button.on { background: var(--accent); color: #111; font-weight: 600; }
+  .swatches { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px; }
+  .swatch { width: 22px; height: 22px; border-radius: 4px; border: 1px solid var(--line); cursor: pointer; padding: 0; }
+  .plugins { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 12px; }
+  .plugins button.active { border-color: var(--ok); }
+  .plugins button.selected { background: #2d3442; border-color: var(--accent); }
+  .plugins button .tag { font-size: 11px; color: var(--ok); margin-left: 6px; }
+  .desc { color: var(--muted); font-size: 13px; margin: 0 0 14px; }
+  .list-editor .item { display: flex; gap: 6px; margin-bottom: 6px; }
+  .list-editor .item input { flex: 1; }
+  .msg-status { font-size: 13px; color: var(--muted); margin-top: 10px; }
+  .msg-status b { color: var(--text); font-weight: 600; }
+  #toast { position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%); padding: 10px 16px; border-radius: 8px;
+           background: #232833; border: 1px solid var(--line); opacity: 0; transition: opacity .2s; pointer-events: none; max-width: 90vw; }
+  #toast.show { opacity: 1; } #toast.error { border-color: var(--danger); color: var(--danger); }
+</style>
+</head>
+<body>
+<header>
+  <h1>LED Sign</h1>
+  <a href="/docs" target="_blank">API docs</a>
+  <div class="status"><span class="dot" id="conn-dot"></span><span id="conn-text">connecting…</span></div>
+</header>
+
+<main>
+  <section class="card wide">
+    <h2>Live view</h2>
+    <canvas id="preview"></canvas>
+    <div class="preview-info">
+      <span id="info-size"></span><span id="info-plugin"></span>
+      <label><input type="checkbox" id="live" checked> live</label>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>Border</h2>
+    <label class="field"><span>Show border</span>
+      <input type="checkbox" id="border-enabled"></label>
+    <label class="field"><span>Width (LEDs)</span>
+      <div class="seg" id="border-width"></div></label>
+    <label class="field"><span>Colour</span>
+      <input type="color" id="border-color">
+      <div class="swatches" data-target="border-color"></div></label>
+  </section>
+
+  <section class="card">
+    <h2>Brightness</h2>
+    <div class="row"><input type="range" id="brightness" min="0" max="255" class="grow"><span id="brightness-val" style="width:3em;text-align:right"></span></div>
+  </section>
+
+  <section class="card wide">
+    <h2>Message</h2>
+    <label class="field"><span>Text</span><input type="text" id="msg-text" placeholder="Type a message…" maxlength="2000"></label>
+    <div class="row">
+      <label class="field"><span>Colour</span><input type="color" id="msg-color" value="#ffffff"></label>
+      <label class="field"><span>Background</span><input type="color" id="msg-bg" value="#000000"></label>
+      <label class="field grow"><span>Show for (seconds)</span><input type="number" id="msg-duration" value="10" min="1" max="86400"></label>
+      <label class="field grow"><span>Scroll speed (px/s)</span><input type="number" id="msg-speed" value="30" min="1" max="500"></label>
+    </div>
+    <div class="swatches" data-target="msg-color" style="margin:-4px 0 12px"></div>
+    <div class="row">
+      <button class="primary" id="msg-send">Send</button>
+      <label><input type="checkbox" id="msg-interrupt"> replace current message</label>
+      <span style="flex:1"></span>
+      <button class="danger" id="msg-clear">Clear messages</button>
+    </div>
+    <div class="msg-status" id="msg-status"></div>
+  </section>
+
+  <section class="card wide">
+    <h2>Mode</h2>
+    <div class="plugins" id="plugin-list"></div>
+    <p class="desc" id="plugin-desc"></p>
+    <form id="plugin-form" autocomplete="off"></form>
+    <div class="row">
+      <button class="primary" id="plugin-activate">Show this</button>
+      <button id="plugin-save">Save settings only</button>
+      <button id="plugin-reset">Revert</button>
+    </div>
+  </section>
+</main>
+
+<div id="toast"></div>
+
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const SWATCHES = ["#ffffff", "#ff0000", "#ff8000", "#ffff00", "#80ff00", "#00ff00", "#00ffff", "#0080ff", "#0000ff", "#8000ff", "#ff00ff", "#ff4080"];
+
+let state = null, plugins = [], selected = null, display = { width: 128, height: 32 };
+
+// ---------- API ----------
+async function api(method, path, body, retry = true) {
+  const headers = { "Content-Type": "application/json" };
+  const key = localStorage.getItem("ledsign-key");
+  if (key) headers["X-API-Key"] = key;
+  const res = await fetch(path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
+  if (res.status === 401 && retry) {
+    const k = prompt("API key:");
+    if (k !== null) { localStorage.setItem("ledsign-key", k); return api(method, path, body, false); }
+  }
+  if (!res.ok) {
+    let detail = res.statusText;
+    try { const j = await res.json(); detail = typeof j.detail === "string" ? j.detail : j.detail.map(d => `${d.loc.slice(-1)[0]}: ${d.msg}`).join("; "); } catch {}
+    throw new Error(detail);
+  }
+  return res.headers.get("content-type")?.includes("json") ? res.json() : res;
+}
+
+let toastTimer;
+function toast(msg, error = false) {
+  const t = $("toast");
+  t.textContent = msg; t.className = "show" + (error ? " error" : "");
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => t.className = "", error ? 4000 : 1800);
+}
+async function run(fn, okMsg) {
+  try { const r = await fn(); if (okMsg) toast(okMsg); return r; } catch (e) { toast(e.message, true); }
+}
+const debounce = (fn, ms) => { let t; return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); }; };
+
+// ---------- preview ----------
+const canvas = $("preview"), ctx = canvas.getContext("2d");
+const scratch = document.createElement("canvas"), sctx = scratch.getContext("2d", { willReadFrequently: true });
+
+function sizeCanvas() {
+  const dpr = window.devicePixelRatio || 1;
+  const cssW = canvas.clientWidth;
+  const cell = cssW / display.width;
+  canvas.style.height = (cell * display.height) + "px";
+  canvas.width = Math.round(cssW * dpr);
+  canvas.height = Math.round(cell * display.height * dpr);
+}
+
+async function drawPreview() {
+  const key = localStorage.getItem("ledsign-key");
+  const res = await fetch("/api/frame.png", { headers: key ? { "X-API-Key": key } : {}, cache: "no-store" });
+  if (!res.ok) throw new Error("frame " + res.status);
+  const bmp = await createImageBitmap(await res.blob());
+  if (bmp.width !== display.width || bmp.height !== display.height) {
+    display = { width: bmp.width, height: bmp.height }; sizeCanvas();
+  }
+  scratch.width = bmp.width; scratch.height = bmp.height;
+  sctx.drawImage(bmp, 0, 0);
+  const px = sctx.getImageData(0, 0, bmp.width, bmp.height).data;
+  const cell = canvas.width / bmp.width, r = cell * 0.42;
+  ctx.fillStyle = "#050505"; ctx.fillRect(0, 0, canvas.width, canvas.height);
+  for (let y = 0; y < bmp.height; y++) {
+    for (let x = 0; x < bmp.width; x++) {
+      const i = (y * bmp.width + x) * 4;
+      const lit = px[i] | px[i + 1] | px[i + 2];
+      ctx.fillStyle = lit ? `rgb(${px[i]},${px[i + 1]},${px[i + 2]})` : "#1b1d22";
+      ctx.beginPath(); ctx.arc((x + .5) * cell, (y + .5) * cell, r, 0, Math.PI * 2); ctx.fill();
+    }
+  }
+}
+
+async function previewLoop() {
+  if ($("live").checked && !document.hidden) {
+    try { await drawPreview(); setConn(true); } catch { setConn(false); }
+  }
+  setTimeout(previewLoop, 150);
+}
+
+function setConn(ok) {
+  $("conn-dot").className = "dot " + (ok ? "on" : "off");
+  $("conn-text").textContent = ok ? "connected" : "offline";
+}
+
+// ---------- state ----------
+async function refreshState() {
+  try {
+    state = await api("GET", "/api/state");
+    setConn(true);
+  } catch { setConn(false); return; }
+  display = state.display;
+  $("info-size").textContent = `${display.width}×${display.height} @ ${display.fps} fps`;
+  const active = plugins.find(p => p.name === state.active_plugin);
+  $("info-plugin").textContent = "Showing: " + (state.messages.current ? "message" : (active ? active.label : state.active_plugin));
+
+  if (document.activeElement !== $("brightness")) {
+    $("brightness").value = state.brightness; $("brightness-val").textContent = state.brightness;
+  }
+  const b = state.border;
+  $("border-enabled").checked = b.enabled;
+  if (document.activeElement !== $("border-color")) $("border-color").value = b.color;
+  [...$("border-width").children].forEach(btn => btn.classList.toggle("on", +btn.dataset.w === b.width));
+
+  const m = state.messages;
+  $("msg-status").innerHTML = m.current
+    ? `Showing <b>${escapeHtml(m.current.text)}</b> — ${m.current.remaining}s left` + (m.queued.length ? `, ${m.queued.length} queued` : "")
+    : "No message showing.";
+
+  document.querySelectorAll("#plugin-list button").forEach(btn => {
+    const isActive = btn.dataset.name === state.active_plugin;
+    btn.classList.toggle("active", isActive);
+    btn.querySelector(".tag").textContent = isActive ? "● on" : "";
+  });
+}
+
+function escapeHtml(s) { const d = document.createElement("div"); d.textContent = s; return d.innerHTML; }
+
+// ---------- border & brightness ----------
+function setupDisplayControls() {
+  const maxW = Math.min(4, Math.floor((Math.min(display.width, display.height) - 1) / 2));
+  for (let w = 1; w <= maxW; w++) {
+    const btn = document.createElement("button");
+    btn.type = "button"; btn.textContent = w; btn.dataset.w = w;
+    btn.onclick = () => run(async () => { await api("POST", "/api/border", { width: w, enabled: true }); refreshState(); });
+    $("border-width").appendChild(btn);
+  }
+  $("border-enabled").onchange = (e) => run(() => api("POST", "/api/border", { enabled: e.target.checked }));
+  const sendBorderColor = debounce((c) => run(() => api("POST", "/api/border", { color: c, enabled: true }).then(refreshState)), 120);
+  $("border-color").oninput = (e) => sendBorderColor(e.target.value);
+
+  const sendBrightness = debounce((v) => run(() => api("POST", "/api/brightness", { value: +v })), 100);
+  $("brightness").oninput = (e) => { $("brightness-val").textContent = e.target.value; sendBrightness(e.target.value); };
+
+  document.querySelectorAll(".swatches").forEach(box => {
+    for (const c of SWATCHES) {
+      const s = document.createElement("button");
+      s.type = "button"; s.className = "swatch"; s.style.background = c; s.title = c;
+      s.onclick = () => { const t = $(box.dataset.target); t.value = c; t.dispatchEvent(new Event("input")); };
+      box.appendChild(s);
+    }
+  });
+}
+
+// ---------- messages ----------
+function setupMessages() {
+  const send = () => {
+    const text = $("msg-text").value.trim();
+    if (!text) return toast("Enter some text first", true);
+    run(async () => {
+      const r = await api("POST", "/api/message", {
+        text, color: $("msg-color").value, background: $("msg-bg").value,
+        duration: +$("msg-duration").value, speed: +$("msg-speed").value, interrupt: $("msg-interrupt").checked,
+      });
+      refreshState();
+      return r;
+    }, "Message sent");
+  };
+  $("msg-send").onclick = send;
+  $("msg-text").onkeydown = (e) => { if (e.key === "Enter") send(); };
+  $("msg-clear").onclick = () => run(async () => { await api("DELETE", "/api/message"); refreshState(); }, "Cleared");
+}
+
+// ---------- plugins ----------
+async function loadPlugins(keepSelection) {
+  plugins = await api("GET", "/api/plugins");
+  const list = $("plugin-list"); list.innerHTML = "";
+  for (const p of plugins) {
+    const btn = document.createElement("button");
+    btn.type = "button"; btn.dataset.name = p.name;
+    btn.innerHTML = `${escapeHtml(p.label)}<span class="tag"></span>`;
+    btn.onclick = () => selectPlugin(p.name);
+    list.appendChild(btn);
+  }
+  const active = plugins.find(p => p.active);
+  selectPlugin(keepSelection && selected ? selected : (active || plugins[0]).name);
+}
+
+function selectPlugin(name) {
+  selected = name;
+  const p = plugins.find(p => p.name === name);
+  document.querySelectorAll("#plugin-list button").forEach(b => b.classList.toggle("selected", b.dataset.name === name));
+  $("plugin-desc").textContent = p.description || "";
+  const form = $("plugin-form"); form.innerHTML = "";
+  for (const param of p.schema) form.appendChild(buildField(param, p.params[param.name]));
+  if (!p.schema.length) form.innerHTML = `<p class="desc">No settings.</p>`;
+  refreshState();
+}
+
+function buildField(param, value) {
+  const wrap = document.createElement("label");
+  wrap.className = "field"; wrap.dataset.param = param.name; wrap.dataset.type = param.type;
+  const title = document.createElement("span"); title.textContent = param.label; wrap.appendChild(title);
+  let input;
+  switch (param.type) {
+    case "bool":
+      input = document.createElement("input"); input.type = "checkbox"; input.checked = !!value; break;
+    case "int": case "float":
+      input = document.createElement("input"); input.type = "number"; input.value = value;
+      if (param.min !== undefined) input.min = param.min;
+      if (param.max !== undefined) input.max = param.max;
+      input.step = param.type === "int" ? 1 : "any"; break;
+    case "color":
+      input = document.createElement("input"); input.type = "color"; input.value = value; break;
+    case "choice":
+      input = document.createElement("select");
+      for (const c of param.choices) { const o = new Option(c, c); o.selected = c === value; input.appendChild(o); }
+      break;
+    case "list":
+      input = buildListEditor(param, value || []); break;
+    default:
+      input = document.createElement("input"); input.type = "text"; input.value = value ?? "";
+  }
+  input.classList.add("param-input");
+  wrap.appendChild(input);
+  if (param.help) { const h = document.createElement("div"); h.className = "help"; h.textContent = param.help; wrap.appendChild(h); }
+  return wrap;
+}
+
+function buildListEditor(param, values) {
+  const box = document.createElement("div"); box.className = "list-editor";
+  let listId = null;
+  if (param.choices) {
+    listId = "dl-" + param.name;
+    const dl = document.createElement("datalist"); dl.id = listId;
+    for (const c of param.choices) dl.appendChild(new Option(c));
+    box.appendChild(dl);
+  }
+  const items = document.createElement("div"); box.appendChild(items);
+  const addItem = (v) => {
+    const row = document.createElement("div"); row.className = "item";
+    const inp = document.createElement("input"); inp.type = "text"; inp.value = v; if (listId) inp.setAttribute("list", listId);
+    const mk = (txt, title, fn) => { const b = document.createElement("button"); b.type = "button"; b.className = "small"; b.textContent = txt; b.title = title; b.onclick = fn; return b; };
+    row.append(inp,
+      mk("↑", "Move up", () => row.previousElementSibling && items.insertBefore(row, row.previousElementSibling)),
+      mk("↓", "Move down", () => row.nextElementSibling && items.insertBefore(row.nextElementSibling, row)),
+      mk("✕", "Remove", () => row.remove()));
+    items.appendChild(row);
+    return inp;
+  };
+  values.forEach(addItem);
+  const add = document.createElement("button"); add.type = "button"; add.className = "small"; add.textContent = "+ Add";
+  add.onclick = (e) => { e.preventDefault(); addItem("").focus(); };
+  box.appendChild(add);
+  return box;
+}
+
+function readForm() {
+  const params = {};
+  document.querySelectorAll("#plugin-form .field").forEach(f => {
+    const input = f.querySelector(".param-input");
+    switch (f.dataset.type) {
+      case "bool": params[f.dataset.param] = input.checked; break;
+      case "int": case "float": params[f.dataset.param] = input.value === "" ? null : Number(input.value); break;
+      case "list": params[f.dataset.param] = [...input.querySelectorAll(".item input")].map(i => i.value.trim()).filter(Boolean); break;
+      default: params[f.dataset.param] = input.value;
+    }
+  });
+  return params;
+}
+
+function setupPluginButtons() {
+  $("plugin-form").onsubmit = (e) => e.preventDefault();
+  $("plugin-activate").onclick = () => run(async () => {
+    await api("POST", "/api/plugin", { name: selected, params: readForm() });
+    await loadPlugins(true);
+  }, "Now showing");
+  $("plugin-save").onclick = () => run(async () => {
+    await api("POST", `/api/plugins/${encodeURIComponent(selected)}/params`, readForm());
+    await loadPlugins(true);
+  }, "Saved");
+  $("plugin-reset").onclick = () => selectPlugin(selected);
+}
+
+// ---------- start ----------
+(async function init() {
+  await refreshState();
+  sizeCanvas();
+  window.addEventListener("resize", sizeCanvas);
+  setupDisplayControls();
+  setupMessages();
+  setupPluginButtons();
+  await run(() => loadPlugins(false));
+  previewLoop();
+  setInterval(refreshState, 2000);
+})();
+</script>
+</body>
+</html>
