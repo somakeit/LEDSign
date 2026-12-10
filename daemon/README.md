@@ -55,6 +55,7 @@ Copy `config.example.json` to `config.json` (it's gitignored) and change what yo
 | `udp_port` | `5000` | Panel UDP port |
 | `sync` | `false` | Use the panels' sync mode (buffer, then broadcast `LY`) |
 | `protocol` | `L5` | `L6` sends 32 levels per channel (needs the current firmware); `L5` sends 5 levels and works with any firmware |
+| `panel_key` | `null` | Signs every UDP packet; must match `AUTH_KEY` in the firmware's `src/secrets.h`. Falls back to the `LEDSIGN_KEY` environment variable |
 | `gamma` | `2.2` | `L6` only: gamma correction from 8-bit colour to the panels' linear levels. Higher = darker mid-tones |
 | `font` | auto | Path to a `.ttf`. Default: DejaVu Sans / Arial / Pillow's built-in |
 | `state_file` | `state.json` | Where settings are saved. `null` disables saving |

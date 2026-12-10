@@ -270,6 +270,16 @@ The panel drops duplicate frames and frames up to 32 behind the last one it show
 
 A panel forgets sync mode when it reboots, so senders should re-send `LM` now and then (the daemon does every 2 s).
 
+### Authentication (optional)
+
+If `AUTH_KEY` is set in `src/secrets.h`, the panel ignores any packet that doesn't end with an 8-byte tag: the first 8 bytes of `HMAC-SHA256(AUTH_KEY, packet)`. Both the daemon (`panel_key` in its config) and `python/ledsign.py` (`key=` argument) add the tag. Both also read the key from the `LEDSIGN_KEY` environment variable, so the scripts in `python/` work unchanged:
+
+```bash
+LEDSIGN_KEY=your-key python plasma.py
+```
+
+The tag stops other people on the network from drawing on the sign. It doesn't stop someone replaying packets they captured earlier.
+
 ## How It Works
 
 ### Display Refresh

@@ -11,12 +11,17 @@
  *   LB <brightness>                            0 = off, 255 = full
  *   LM <0|1>                                   Sync mode off/on
  *   LY                                         Sync: show the buffered frame
+ *
+ * If AUTH_KEY is set in secrets.h, every packet must end with an 8-byte tag:
+ * the first 8 bytes of HMAC-SHA256(AUTH_KEY, rest of the packet). Packets
+ * without a valid tag are ignored.
  */
 
 #include <Arduino.h>
 #include <WiFi.h>
 #include <WiFiUdp.h>
 #include <ArduinoOTA.h>
+#include "mbedtls/md.h"
 #include "panel.h"
 
 // WiFi credentials (and optional OTA_PASSWORD) live in a git-ignored file
@@ -39,7 +44,8 @@ const int L6_HEADER_LEN  = 6;   // 'L', '6', frame number (2 bytes, LE), part, r
 const int L6_PARTS       = 2;
 const int L6_PART_ROWS   = PANEL_HEIGHT / L6_PARTS;
 const int L6_PACKET_LEN  = L6_HEADER_LEN + PANEL_WIDTH * L6_PART_ROWS * 2;
-const int MAX_PACKET_LEN = L6_PACKET_LEN;
+const int AUTH_TAG_LEN   = 8;
+const int MAX_PACKET_LEN = L6_PACKET_LEN + AUTH_TAG_LEN;
 
 // Network
 WiFiUDP udp;
@@ -217,10 +223,28 @@ void handlePacket(const uint8_t* data, int len) {
     }
 }
 
+#ifdef AUTH_KEY
+// Check and strip the packet's tag. Returns the length without it, or -1.
+int verifyPacket(const uint8_t* data, int len) {
+    if (len <= AUTH_TAG_LEN) return -1;
+    int bodyLen = len - AUTH_TAG_LEN;
+    uint8_t mac[32];
+    if (mbedtls_md_hmac(mbedtls_md_info_from_type(MBEDTLS_MD_SHA256),
+                        (const uint8_t*)AUTH_KEY, strlen(AUTH_KEY),
+                        data, bodyLen, mac) != 0) return -1;
+    uint8_t diff = 0;  // Constant-time compare
+    for (int i = 0; i < AUTH_TAG_LEN; i++) diff |= mac[i] ^ data[bodyLen + i];
+    return diff == 0 ? bodyLen : -1;
+}
+#endif
+
 void receivePackets() {
     for (int i = 0; i < MAX_PACKETS_PER_LOOP; i++) {
         if (udp.parsePacket() <= 0) break;
         int len = udp.read(packetBuffer, sizeof(packetBuffer));
+#ifdef AUTH_KEY
+        len = verifyPacket(packetBuffer, len);
+#endif
         if (len > 0) handlePacket(packetBuffer, len);
     }
     commitFrame();

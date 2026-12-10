@@ -12,11 +12,29 @@ Usage:
     sign.send()
 """
 
+import hashlib
+import hmac
+import os
 import socket
 import struct
 import threading
 from typing import Tuple, List, Union
 from PIL import Image, ImageDraw, ImageFont
+
+AUTH_TAG_LEN = 8
+
+
+def _key_bytes(key):
+    """Panel auth key: the argument, else the LEDSIGN_KEY environment variable."""
+    key = key or os.environ.get('LEDSIGN_KEY')
+    return key.encode() if isinstance(key, str) else key
+
+
+def sign_packet(data: bytes, key) -> bytes:
+    """Append the HMAC tag the firmware expects when it has AUTH_KEY set."""
+    if not key:
+        return data
+    return data + hmac.new(key, data, hashlib.sha256).digest()[:AUTH_TAG_LEN]
 
 
 class Color:
@@ -54,17 +72,17 @@ class LEDSign:
     WIDTH = 64
     HEIGHT = 16
 
-    def __init__(self, ip: str, port: int = 5000):
+    def __init__(self, ip: str, port: int = 5000, key: str = None):
         self.ip = ip
         self.port = port
+        self.key = _key_bytes(key)
         self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.frame_num = 0
         self.buffer = [[(0, 0, 0) for _ in range(self.WIDTH)] for _ in range(self.HEIGHT)]
 
     def set_brightness(self, value: int):
         """Set brightness (0-255)."""
-        packet = b'LB' + bytes([value & 0xFF, 0])
-        self.sock.sendto(packet, (self.ip, self.port))
+        self._send(b'LB' + bytes([value & 0xFF, 0]))
 
     def clear(self, color: Union[Color, Tuple[int, int, int]] = None):
         """Clear display to a solid color."""
@@ -128,17 +146,19 @@ class LEDSign:
                 r, g, b = self.buffer[y][x]
                 packed.append((r * 25 + g * 5 + b) & 0x7F)
 
-        self.sock.sendto(header + bytes(packed), (self.ip, self.port))
+        self._send(header + bytes(packed))
         self.frame_num += 1
 
     def set_sync_mode(self, enabled: bool):
         """Enable sync mode (buffer frames until sync command)."""
-        packet = b'LM' + bytes([1 if enabled else 0, 0])
-        self.sock.sendto(packet, (self.ip, self.port))
+        self._send(b'LM' + bytes([1 if enabled else 0, 0]))
 
     def sync(self):
         """Send sync command to display buffered frame."""
-        self.sock.sendto(b'LY\x00\x00', (self.ip, self.port))
+        self._send(b'LY\x00\x00')
+
+    def _send(self, packet: bytes):
+        self.sock.sendto(sign_packet(packet, self.key), (self.ip, self.port))
 
     def close(self):
         self.sock.close()
@@ -147,13 +167,15 @@ class LEDSign:
 class LEDSignArray:
     """Controller for multiple LED panels arranged in a grid."""
 
-    def __init__(self, panels: List[Tuple[str, int, int]], broadcast_ip: str = None):
+    def __init__(self, panels: List[Tuple[str, int, int]], broadcast_ip: str = None, key: str = None):
         """
         Args:
             panels: List of (ip, x_offset, y_offset) tuples
             broadcast_ip: Broadcast address for sync (auto-detected if None)
+            key: Panel auth key (default: LEDSIGN_KEY environment variable)
         """
-        self.panels = [(LEDSign(ip), x, y) for ip, x, y in panels]
+        self.key = _key_bytes(key)
+        self.panels = [(LEDSign(ip, key=key), x, y) for ip, x, y in panels]
         self.total_width = max(x + LEDSign.WIDTH for _, x, _ in self.panels)
         self.total_height = max(y + LEDSign.HEIGHT for _, _, y in self.panels)
         self.buffer = [[(0, 0, 0) for _ in range(self.total_width)] for _ in range(self.total_height)]
@@ -228,7 +250,7 @@ class LEDSignArray:
 
     def sync(self):
         """Broadcast sync command to all panels."""
-        self.broadcast_sock.sendto(b'LY\x00\x00', (self.broadcast_ip, self.port))
+        self.broadcast_sock.sendto(sign_packet(b'LY\x00\x00', self.key), (self.broadcast_ip, self.port))
 
     def send_synced(self):
         """Send frames to all panels, then broadcast sync."""

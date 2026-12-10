@@ -13,7 +13,10 @@ Two frame formats:
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import logging
+import os
 import socket
 import struct
 import time
@@ -33,6 +36,15 @@ DEFAULT_GAMMA = 2.2
 # Re-send the sync mode this often, so a panel that rebooted (and so lost it)
 # picks it up again.
 MODE_RESEND_S = 2.0
+
+AUTH_TAG_LEN = 8
+
+
+def sign_packet(data: bytes, key: bytes | None) -> bytes:
+    """Append the 8-byte HMAC-SHA256 tag the firmware expects when AUTH_KEY is set."""
+    if not key:
+        return data
+    return data + hmac.new(key, data, hashlib.sha256).digest()[:AUTH_TAG_LEN]
 
 # ----- L5 lookup tables: 8-bit channel -> its share of r*25 + g*5 + b -------
 _L5_R = [level(v) * 25 for v in range(256)]
@@ -87,12 +99,15 @@ class VirtualTransport(Transport):
 class UDPTransport(Transport):
     def __init__(self, panels: List[Tuple[str, int, int]], port: int = 5000,
                  sync: bool = False, broadcast_ip: str | None = None,
-                 protocol: str = "L5", gamma: float = DEFAULT_GAMMA):
+                 protocol: str = "L5", gamma: float = DEFAULT_GAMMA,
+                 key: str | None = None):
         if not panels:
             raise ValueError("No panels configured")
         self.panels = panels
         self.port = port
         self.sync = sync
+        key = key or os.environ.get("LEDSIGN_KEY")
+        self.key = key.encode() if key else None
         width = max(x + PANEL_W for _, x, _ in panels)
         height = max(y + PANEL_H for _, _, y in panels)
         super().__init__(width, height, protocol, gamma)
@@ -104,7 +119,7 @@ class UDPTransport(Transport):
         self._send_mode()
 
     def _sendto(self, data: bytes, ip: str) -> None:
-        self.sock.sendto(data, (ip, self.port))
+        self.sock.sendto(sign_packet(data, self.key), (ip, self.port))
 
     def _send_mode(self) -> None:
         self._mode_sent = time.monotonic()
