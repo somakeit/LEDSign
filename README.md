@@ -292,6 +292,15 @@ The panel uses 1/4 scan with binary-coded modulation for brightness levels:
 
 `BCM_BITS` (1-5) and `BCM_BASE_US` can be set with `build_flags` to trade levels for refresh rate.
 
+### Output Driver
+
+By default the timer interrupt bit-bangs the two data lines. Building with `-DPANEL_SPI` (the `esp32c3-spi` and `esp32c3-spi-ota` environments) uses the SPI peripheral in dual-output mode instead. SPI sends D1 and D2 together at `PANEL_SPI_HZ` (default 10 MHz), driven from a high-priority task that the timer wakes. This is **experimental**:
+
+- If the panel shows garbage, lower the clock: `-DPANEL_SPI_HZ=4000000`.
+- If the top and bottom halves (rows 0-7 and 8-15) are swapped, add `-DPANEL_SPI_SWAP_LINES`.
+
+`-DPANEL_TIMING` (on in the SPI environments) prints the average and maximum shift time, and the refresh rate, to serial every 5 s. Add it to a bit-bang build to compare the two drivers.
+
 ### Data Format
 
 Each refresh cycle shifts 384 bits per data line:

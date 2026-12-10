@@ -327,6 +327,8 @@ void setup() {
 }
 
 void loop() {
+    panelReportTiming();
+
     bool connected = WiFi.status() == WL_CONNECTED;
     if (connected != wifiConnected) {
         wifiConnected = connected;

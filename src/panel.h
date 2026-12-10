@@ -50,3 +50,7 @@ void panelSetBrightness(uint8_t value);
 // Stop/restart the refresh (panel goes dark while stopped).
 void panelStop();
 void panelStart();
+
+// With -DPANEL_TIMING, print shift time and refresh rate to serial every 5 s.
+// Does nothing otherwise. Call from loop().
+void panelReportTiming();
