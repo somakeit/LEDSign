@@ -4,10 +4,6 @@
 #include "esp_rom_sys.h"
 #include "esp_timer.h"
 
-#ifdef PANEL_SPI
-#include "driver/spi_master.h"
-#endif
-
 // Pin definitions
 #if CONFIG_IDF_TARGET_ESP32C3
     #define PIN_D1   8
@@ -44,53 +40,17 @@
 #define BCM_BASE_US     (990 / ((1 << BCM_BITS) - 1))
 #endif
 
-// Below this an on-time is busy-waited rather than timed, and the next
-// refresh step then starts this long afterwards.
+// Below this an on-time is busy-waited inside the interrupt rather than timed,
+// and the interrupt then waits this long before firing again.
 #define MIN_TIMER_US    20
-
-// ---------------------------------------------------------------- Output driver
-//
-// Bit-bang (default): the timer interrupt shifts both data lines out by
-// toggling GPIOs, latches, and turns the panel on.
-//
-// SPI (build flag -DPANEL_SPI): the SPI peripheral in dual-output mode sends
-// D1 and D2 together on its two data lines. SPI can't be driven from an
-// interrupt, so the timer interrupt blanks the panel and wakes a
-// high-priority task that does the transfer. On-times are still timed by the
-// hardware timer from the moment OE goes low, so task wake-up delay only
-// lengthens the dark gap between slices.
-
-#ifdef PANEL_SPI
-    #ifndef PANEL_SPI_HZ
-    #define PANEL_SPI_HZ 10000000
-    #endif
-    #define SPI_BYTES (SHIFT_BYTES * 2)   // D1 and D2 interleaved, 2 bits per clock
-    // Dual mode puts the first bit of each pair on IO1 (MISO) and the second
-    // on IO0 (MOSI). If the top and bottom halves of the panel come out
-    // swapped, build with -DPANEL_SPI_SWAP_LINES.
-    #ifdef PANEL_SPI_SWAP_LINES
-        #define SPI_IO0_PIN PIN_D2
-        #define SPI_IO1_PIN PIN_D1
-    #else
-        #define SPI_IO0_PIN PIN_D1
-        #define SPI_IO1_PIN PIN_D2
-    #endif
-#endif
 
 uint16_t panelPixels[PANEL_HEIGHT][PANEL_WIDTH];
 
 // Bit-plane data, one byte per 8 pixels of one sub-row
 typedef uint8_t PlaneBytes[NUM_PLANES][NUM_BANKS][SHIFT_BYTES];
 
-// Double-buffered output data: refresh reads displayBuffer, conversion writes the other.
-#ifdef PANEL_SPI
-static PlaneBytes scratchD1, scratchD2;
-static WORD_ALIGNED_ATTR uint8_t spiData[2][NUM_PLANES][NUM_BANKS][SPI_BYTES];  // DMA reads these
-static spi_device_handle_t spiDevice;
-static TaskHandle_t refreshTask = NULL;
-#else
+// Double-buffered shift data: the ISR reads displayBuffer, conversion writes the other.
 static PlaneBytes serialD1[2], serialD2[2];
-#endif
 static volatile uint8_t displayBuffer = 0;
 static uint8_t writeBuffer = 1;
 static bool swapPending = false;
@@ -98,7 +58,6 @@ static bool swapPending = false;
 static volatile uint8_t currentBank = 0;
 static volatile uint8_t currentPlane = 0;
 static volatile uint8_t brightness = 255;
-static volatile bool stopped = false;
 static hw_timer_t *refreshTimer = NULL;
 
 // Timing stats (build flag -DPANEL_TIMING)
@@ -111,19 +70,18 @@ static void IRAM_ATTR armTimer(uint32_t us) {
 #else
     timerAlarmWrite(refreshTimer, us, true);
 #endif
-#ifdef PANEL_SPI
-    timerStart(refreshTimer);  // The interrupt stops it, so one step runs at a time
-#endif
 }
 
-static void IRAM_ATTR shiftOut(uint8_t buf, uint8_t plane, uint8_t bank) {
-#ifdef PANEL_SPI
-    spi_transaction_t t = {};
-    t.flags = SPI_TRANS_MODE_DIO;
-    t.length = SPI_BYTES * 8;
-    t.tx_buffer = spiData[buf][plane][bank];
-    spi_device_polling_transmit(spiDevice, &t);
-#else
+static void IRAM_ATTR onRefreshTimer() {
+    GPIO_SET(PIN_OE);  // End of the on-time; blank while shifting and latching
+
+    uint8_t buf = displayBuffer;
+    uint8_t bank = currentBank;
+    uint8_t plane = currentPlane;
+
+#ifdef PANEL_TIMING
+    int64_t t0 = esp_timer_get_time();
+#endif
     const uint8_t *d1 = serialD1[buf][plane][bank];
     const uint8_t *d2 = serialD2[buf][plane][bank];
 
@@ -141,20 +99,6 @@ static void IRAM_ATTR shiftOut(uint8_t buf, uint8_t plane, uint8_t bank) {
         SHIFT_BIT(3); SHIFT_BIT(2); SHIFT_BIT(1); SHIFT_BIT(0);
         #undef SHIFT_BIT
     }
-#endif
-}
-
-// One refresh step: load the next plane of the next bank and show it.
-// Called with OE already high (panel dark).
-static void IRAM_ATTR refreshStep() {
-    uint8_t buf = displayBuffer;
-    uint8_t bank = currentBank;
-    uint8_t plane = currentPlane;
-
-#ifdef PANEL_TIMING
-    int64_t t0 = esp_timer_get_time();
-#endif
-    shiftOut(buf, plane, bank);
 
     if (bank & 0x01) GPIO_SET(PIN_A0); else GPIO_CLR(PIN_A0);
     if (bank & 0x02) GPIO_SET(PIN_A1); else GPIO_CLR(PIN_A1);
@@ -173,21 +117,14 @@ static void IRAM_ATTR refreshStep() {
     // doesn't depend on how long the shift took. Brightness 0 gives 0 (dark).
     uint32_t onTime = ((BCM_BASE_US << plane) * (brightness + 1u)) >> 8;
     if (onTime >= MIN_TIMER_US) {
-        GPIO_CLR(PIN_OE);  // OE is raised again by the next timer interrupt
+        GPIO_CLR(PIN_OE);  // OE is raised again at the start of the next interrupt
         armTimer(onTime);
     } else {
         // Too short to time with an interrupt: busy-wait, then give the CPU back
         if (onTime > 0) {
-#ifdef PANEL_SPI
-            // In a task, so keep interrupts from stretching the on-time
-            portDISABLE_INTERRUPTS();
-#endif
             GPIO_CLR(PIN_OE);
             esp_rom_delay_us(onTime);
             GPIO_SET(PIN_OE);
-#ifdef PANEL_SPI
-            portENABLE_INTERRUPTS();
-#endif
         }
         armTimer(MIN_TIMER_US);
     }
@@ -199,66 +136,6 @@ static void IRAM_ATTR refreshStep() {
     currentPlane = plane;
     currentBank = bank;
 }
-
-#ifdef PANEL_SPI
-static void IRAM_ATTR onRefreshTimer() {
-    GPIO_SET(PIN_OE);  // End of the on-time
-    timerStop(refreshTimer);
-    BaseType_t woken = pdFALSE;
-    vTaskNotifyGiveFromISR(refreshTask, &woken);
-    if (woken) portYIELD_FROM_ISR();
-}
-
-static void refreshTaskLoop(void *) {
-    for (;;) {
-        ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
-        if (!stopped) refreshStep();
-    }
-}
-
-static void spiBegin() {
-    spi_bus_config_t bus = {};
-    bus.mosi_io_num = SPI_IO0_PIN;
-    bus.miso_io_num = SPI_IO1_PIN;
-    bus.sclk_io_num = PIN_CLK;
-    bus.quadwp_io_num = -1;
-    bus.quadhd_io_num = -1;
-    bus.max_transfer_sz = SPI_BYTES;
-    bus.flags = SPICOMMON_BUSFLAG_MASTER | SPICOMMON_BUSFLAG_DUAL;
-    ESP_ERROR_CHECK(spi_bus_initialize(SPI2_HOST, &bus, SPI_DMA_CH_AUTO));
-
-    spi_device_interface_config_t dev = {};
-    dev.mode = 3;  // Clock idles high, data read on the rising edge (as the bit-bang driver does)
-    dev.clock_speed_hz = PANEL_SPI_HZ;
-    dev.spics_io_num = -1;
-    dev.queue_size = 1;
-    dev.flags = SPI_DEVICE_HALFDUPLEX;
-    ESP_ERROR_CHECK(spi_bus_add_device(SPI2_HOST, &dev, &spiDevice));
-    ESP_ERROR_CHECK(spi_device_acquire_bus(spiDevice, portMAX_DELAY));  // Ours alone, so skip per-transfer locking
-}
-
-// Spread a nibble abcd to a0b0c0d0
-static const uint8_t SPREAD[16] = {
-    0x00, 0x02, 0x08, 0x0A, 0x20, 0x22, 0x28, 0x2A,
-    0x80, 0x82, 0x88, 0x8A, 0xA0, 0xA2, 0xA8, 0xAA,
-};
-
-// Interleave D1/D2 bytes for dual mode: each output byte carries 4 bit pairs,
-// IO1's bit first.
-static void interleave(const uint8_t *io0, const uint8_t *io1, uint8_t *out) {
-    for (int i = 0; i < SHIFT_BYTES; i++) {
-        *out++ = SPREAD[io1[i] >> 4]   | (SPREAD[io0[i] >> 4] >> 1);
-        *out++ = SPREAD[io1[i] & 0xF]  | (SPREAD[io0[i] & 0xF] >> 1);
-    }
-}
-#else
-static void IRAM_ATTR onRefreshTimer() {
-    GPIO_SET(PIN_OE);  // End of the on-time; blank while shifting and latching
-    refreshStep();
-}
-#endif
-
-// ---------------------------------------------------------------- Conversion
 
 // Build the bit planes for every bank from panelPixels.
 static void buildPlanes(PlaneBytes &d1, PlaneBytes &d2) {
@@ -294,17 +171,6 @@ static void buildPlanes(PlaneBytes &d1, PlaneBytes &d2) {
     }
 }
 
-static void convertToOutput(uint8_t buf) {
-#ifdef PANEL_SPI
-    buildPlanes(scratchD1, scratchD2);
-    for (int plane = 0; plane < NUM_PLANES; plane++)
-        for (int bank = 0; bank < NUM_BANKS; bank++)
-            interleave(scratchD1[plane][bank], scratchD2[plane][bank], spiData[buf][plane][bank]);
-#else
-    buildPlanes(serialD1[buf], serialD2[buf]);
-#endif
-}
-
 // ---------------------------------------------------------------- Public API
 
 void panelBegin() {
@@ -320,13 +186,6 @@ void panelBegin() {
 
     panelClear();
     panelShow();
-
-#ifdef PANEL_SPI
-    spiBegin();
-    // Same core as loop(), above every other task so refresh isn't held up
-    xTaskCreatePinnedToCore(refreshTaskLoop, "panel", 4096, NULL, configMAX_PRIORITIES - 1,
-                            &refreshTask, ARDUINO_RUNNING_CORE);
-#endif
 
 #if ESP_ARDUINO_VERSION_MAJOR >= 3
     refreshTimer = timerBegin(1000000);
@@ -350,15 +209,15 @@ void panelSetPixel(int x, int y, uint8_t r, uint8_t g, uint8_t b) {
 }
 
 void panelShow(bool swap) {
-    convertToOutput(writeBuffer);
+    buildPlanes(serialD1[writeBuffer], serialD2[writeBuffer]);
     swapPending = true;
     if (swap) panelSwap();
 }
 
 void panelSwap() {
     if (!swapPending) return;
-    // Refresh reads displayBuffer once per step and runs on this core at a
-    // higher priority, so a single byte write is enough: no lock needed.
+    // The ISR reads displayBuffer once per run, and runs on this core, so a
+    // single byte write is enough: no lock needed.
     displayBuffer = writeBuffer;
     writeBuffer ^= 1;
     swapPending = false;
@@ -369,13 +228,11 @@ void panelSetBrightness(uint8_t value) {
 }
 
 void panelStop() {
-    stopped = true;
     if (refreshTimer) timerStop(refreshTimer);
     GPIO_SET(PIN_OE);
 }
 
 void panelStart() {
-    stopped = false;
     if (refreshTimer) {
         timerWrite(refreshTimer, 0);
         timerStart(refreshTimer);
@@ -392,12 +249,7 @@ void panelReportTiming() {
 
     uint32_t steps = statSteps, total = statShiftUs, maxUs = statShiftMaxUs, cycles = statCycles;
     statSteps = statShiftUs = statShiftMaxUs = statCycles = 0;
-    Serial.printf("[panel] %s: shift+latch avg %.1f us, max %u us; refresh %.0f Hz\n",
-#ifdef PANEL_SPI
-                  "spi",
-#else
-                  "bitbang",
-#endif
+    Serial.printf("[panel] shift+latch avg %.1f us, max %u us; refresh %.0f Hz\n",
                   steps ? (float)total / steps : 0.0f, maxUs, cycles / secs);
 #endif
 }
