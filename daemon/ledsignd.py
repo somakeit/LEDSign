@@ -41,6 +41,7 @@ DEFAULTS = {
     "sync": False,
     "protocol": "L5",
     "gamma": 2.2,
+    "keepalive": 1.0,
     "panel_key": None,
     "font": None,
     "state_file": "state.json",
@@ -104,7 +105,7 @@ def main() -> None:
         panels, file_brightness = load_panels(config, base)
         transport = UDPTransport(panels, port=config["udp_port"], sync=config["sync"],
                                  protocol=config["protocol"], gamma=config["gamma"],
-                                 key=config["panel_key"])
+                                 key=config["panel_key"], keepalive=config["keepalive"])
         log.info("Display %dx%d from %d panel(s)", transport.width, transport.height, len(panels))
 
     fonts = Fonts(config["font"])

@@ -3,7 +3,7 @@ from datetime import datetime
 from PIL import Image
 
 from core.colors import parse_color
-from core.gfx import draw_text_box, line_extent
+from core.gfx import cap_extent, descender, draw_text_at, draw_text_box, line_extent
 from core.plugin import Param, Plugin
 
 try:
@@ -15,6 +15,12 @@ except Exception as e:  # pragma: no cover - missing tzdata on Windows
 
 PALETTE = ["#ffffff", "#ffff00", "#00ffff", "#00ff00", "#ff8000", "#ff00ff"]
 SLIDE_SECONDS = 0.5
+NAME_SAMPLE = "Los Angeles"   # sizes the name line; longer names shrink to fit
+
+
+def cap_height(font):
+    top, baseline = cap_extent(font)
+    return baseline - top
 
 
 def default_label(tz: str) -> str:
@@ -100,12 +106,23 @@ class WorldClock(Plugin):
 
         fonts = self.ctx.fonts
         if h >= 20:
-            # Two lines: place name on top, larger time underneath.
-            name_h = h * 2 // 5
-            name_font = fonts.fit(name_h - 1, label, max_width=w - 2)
-            time_font = fonts.fit(h - name_h, sample, max_width=w - 2)
-            draw_text_box(img, label, name_font, color, (0, 0, w, name_h))
-            draw_text_box(img, time_str, time_font, color, (0, name_h, w, h))
+            # Two lines, place name above a larger time, centred as one block.
+            # The layout is sized from a reference name, not the current one,
+            # so the time stays the same size and position from zone to zone.
+            name_target = max(5, h * 3 // 10)
+            ref_font = fonts.fit_caps(name_target, NAME_SAMPLE, max_width=w - 2)
+            name_cap = cap_height(ref_font)
+            gap = descender(ref_font) + 1              # room for the name's g/y/p
+            time_font = fonts.fit_caps(h - 2 - name_cap - gap, sample, max_width=w - 2)
+            time_cap = cap_height(time_font)
+            top = (h - (name_cap + gap + time_cap)) // 2
+
+            # A name longer than the reference gets a smaller font, sitting on
+            # the same baseline.
+            name_font = min(ref_font, fonts.fit_caps(name_target, label, max_width=w - 2),
+                            key=lambda f: f.size)
+            draw_text_at(img, label, name_font, color, top + name_cap - cap_height(name_font), 0, w)
+            draw_text_at(img, time_str, time_font, color, top + name_cap + gap, 0, w)
         else:
             # Short display: one line, "Tokyo 21:04" if that is readable,
             # otherwise the name for a moment and then the time on its own.
@@ -115,8 +132,10 @@ class WorldClock(Plugin):
                 draw_text_box(img, f"{label} {time_str}", font, color)
             else:
                 name_time = min(1.5, self.params["seconds_per_zone"] * 0.3)
-                text, fit_text = (label, label) if phase < name_time else (time_str, sample)
-                draw_text_box(img, text, fonts.fit(h, fit_text, max_width=w - 2), color)
+                if phase < name_time:
+                    draw_text_box(img, label, fonts.fit(h, label, max_width=w - 2), color)
+                else:   # digits have no descenders, so they can use the full height
+                    draw_text_box(img, time_str, fonts.fit_caps(h - 2, sample, max_width=w - 2), color)
         return img
 
     def render(self, img, t):

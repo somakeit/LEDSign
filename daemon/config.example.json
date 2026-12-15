@@ -15,6 +15,8 @@
     "_protocol": "L6 = 32 levels per channel (needs the BCM firmware); L5 = 5 levels, works with any firmware.",
     "protocol": "L5",
     "gamma": 2.2,
+    "_keepalive": "Frames go to a panel only when its picture changes, or after this many seconds so it does not time out to its IP screen (10 s).",
+    "keepalive": 1.0,
     "_panel_key": "Must match AUTH_KEY in the firmware's secrets.h. null = unsigned packets (or the LEDSIGN_KEY environment variable).",
     "panel_key": null,
     "font": null,

@@ -16,12 +16,25 @@ from .colors import parse_color, to_hex
 from .gfx import Fonts, draw_text_box
 from .messages import Message, MessageQueue
 from .plugin import Plugin
-from .transport import Transport
+from .transport import PANEL_H, PANEL_W, Transport
 
 log = logging.getLogger(__name__)
 
 MAX_BORDER = 4
 BRIGHTNESS_REFRESH = 10.0   # seconds; re-send brightness in case a panel rebooted
+
+
+def gradient_strip(width: int = PANEL_W) -> Image.Image:
+    """A 1-pixel-high test pattern: black-to-full ramps in red, green, blue
+    and white, side by side. Shows how many levels the protocol gives."""
+    strip = Image.new("RGB", (width, 1))
+    channels = [(1, 0, 0), (0, 1, 0), (0, 0, 1), (1, 1, 1)]
+    seg = width // len(channels)
+    for i, (r, g, b) in enumerate(channels):
+        for x in range(seg):
+            v = round(255 * x / (seg - 1)) if seg > 1 else 255
+            strip.putpixel((i * seg + x, 0), (r * v, g * v, b * v))
+    return strip
 
 
 class Engine:
@@ -38,6 +51,16 @@ class Engine:
         self.lock = threading.RLock()
         self.brightness = brightness
         self.border = {"enabled": False, "color": "#ff0000", "width": 1}
+        self.test_strip = False
+        self._strip = gradient_strip()
+        # Top-left corner of every physical panel, so the strip goes on the
+        # bottom row of each one. Virtual displays are tiled into panels.
+        panels = getattr(transport, "panels", None)
+        if panels:
+            self._panel_origins = [(x, y) for _, x, y in panels]
+        else:
+            self._panel_origins = [(x, y) for y in range(0, self.height, PANEL_H)
+                                   for x in range(0, self.width, PANEL_W)]
         self.active = default_plugin if default_plugin in plugins else next(iter(plugins), None)
         self.messages = MessageQueue()
         self.last_frame = Image.new("RGB", (self.width, self.height))
@@ -66,6 +89,9 @@ class Engine:
         try:
             if "brightness" in data:
                 self.brightness = max(0, min(255, int(data["brightness"])))
+            self.test_strip = bool(data.get("test_strip", False))
+            if "protocol" in data:
+                self.transport.set_protocol(data["protocol"])
             if "border" in data:
                 b = data["border"]
                 self.set_border(b.get("enabled"), b.get("color"), b.get("width"), save=False)
@@ -80,6 +106,8 @@ class Engine:
             return
         data = {
             "brightness": self.brightness,
+            "protocol": self.transport.protocol,
+            "test_strip": self.test_strip,
             "border": self.border,
             "active_plugin": self.active,
             "plugin_params": {n: p.params for n, p in self.plugins.items()},
@@ -98,6 +126,20 @@ class Engine:
         with self.lock:
             self.brightness = max(0, min(255, int(value)))
             self.transport.set_brightness(self.brightness)
+            self.save_state()
+
+    def set_protocol(self, protocol: str) -> None:
+        """Frame format sent to the panels: "L5" (5 levels, any firmware) or
+        "L6" (32 levels, needs the BCM firmware). Applies from the next frame."""
+        with self.lock:
+            self.transport.set_protocol(protocol)
+            log.info("Protocol: %s", protocol)
+            self.save_state()
+
+    def set_test_strip(self, enabled: bool) -> None:
+        """Show a gradient test strip on the bottom row of every panel."""
+        with self.lock:
+            self.test_strip = bool(enabled)
             self.save_state()
 
     def set_border(self, enabled: Optional[bool] = None, color: Any = None,
@@ -159,7 +201,11 @@ class Engine:
             return {
                 "display": {"width": self.width, "height": self.height, "fps": self.fps},
                 "brightness": self.brightness,
+                "protocol": self.transport.protocol,
+                "test_strip": self.test_strip,
                 "border": dict(self.border),
+                "network": {"packets_sent": getattr(self.transport, "packets_sent", 0),
+                            "bytes_sent": getattr(self.transport, "bytes_sent", 0)},
                 "active_plugin": self.active,
                 "messages": self.messages.describe(time.monotonic()),
             }
@@ -243,6 +289,9 @@ class Engine:
                 draw = ImageDraw.Draw(frame)
                 for i in range(bw):
                     draw.rectangle((i, i, self.width - 1 - i, self.height - 1 - i), outline=color)
+            if self.test_strip:      # on top of everything, including the border
+                for x, y in self._panel_origins:
+                    frame.paste(self._strip, (x, y + PANEL_H - 1))
             return frame
 
     # ----- helpers -----------------------------------------------------------

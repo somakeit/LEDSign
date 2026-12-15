@@ -5,7 +5,7 @@ from __future__ import annotations
 import io
 import os
 import secrets
-from typing import Any, Dict, List, Optional, Union
+from typing import Any, Dict, List, Literal, Optional, Union
 
 from fastapi import Body, FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse, JSONResponse, Response
@@ -20,6 +20,14 @@ COLOR_HELP = 'A colour: "#ff8000", "#f80", "orange", "255,128,0" or [255, 128, 0
 
 class BrightnessIn(BaseModel):
     value: int = Field(..., ge=0, le=255, description="Panel brightness 0-255")
+
+
+class ProtocolIn(BaseModel):
+    protocol: Literal["L5", "L6"] = Field(..., description="L5: 5 levels per channel, works with any firmware. L6: 32 levels, needs the BCM firmware")
+
+
+class TestStripIn(BaseModel):
+    enabled: bool = Field(..., description="Show red/green/blue/white gradient ramps on the bottom row of every panel")
 
 
 class BorderIn(BaseModel):
@@ -84,6 +92,20 @@ def create_app(engine: Engine, web_dir: str, api_key: Optional[str] = None) -> F
     def set_brightness(body: BrightnessIn):
         engine.set_brightness(body.value)
         return {"brightness": engine.brightness}
+
+    # ----- test strip ---------------------------------------------------------
+
+    @app.post("/api/test-strip", summary="Turn the gradient test strip on the bottom row of each panel on or off")
+    def set_test_strip(body: TestStripIn):
+        engine.set_test_strip(body.enabled)
+        return {"test_strip": engine.test_strip}
+
+    # ----- protocol -----------------------------------------------------------
+
+    @app.post("/api/protocol", summary="Choose the frame format sent to the panels (L5 or L6)")
+    def set_protocol(body: ProtocolIn):
+        engine.set_protocol(body.protocol)
+        return {"protocol": engine.transport.protocol}
 
     # ----- border -------------------------------------------------------------
 

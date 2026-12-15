@@ -8,7 +8,7 @@ A long-running service that drives the LED panels and gives you:
 - **Messages**: show text in any colour for a set number of seconds. Text too wide for the display scrolls. Messages queue up and the plugin comes back when they finish.
 - **An HTTP API** for all of the above, with interactive docs at `/docs`.
 
-Settings (border, brightness, active plugin and plugin parameters) are saved to `state.json` and restored on restart. Messages are not saved.
+Settings (border, brightness, protocol, test strip, active plugin and plugin parameters) are saved to `state.json` and restored on restart. Messages are not saved.
 
 ```
 daemon/
@@ -48,14 +48,15 @@ Copy `config.example.json` to `config.json` (it's gitignored) and change what yo
 | Key | Default | Meaning |
 |---|---|---|
 | `host` / `port` | `0.0.0.0` / `8080` | Where the web UI and API listen |
-| `fps` | `30` | Frames per second sent to the panels (1–60) |
+| `fps` | `30` | Frames per second rendered (1–60). A panel is only sent a frame when its picture changes, so this sets the top speed for animation and scrolling, not a constant rate |
 | `displays_file` | `../python/displays.json` | Panel layout file (relative to the config file) |
 | `displays` | `null` | Inline layout instead: `[{"ip": "...", "x": 0, "y": 0}, ...]` |
 | `brightness` | from displays file, else 128 | Starting brightness (`state.json` overrides it after the first change) |
 | `udp_port` | `5000` | Panel UDP port |
 | `sync` | `false` | Use the panels' sync mode (buffer, then broadcast `LY`) |
-| `protocol` | `L5` | `L6` sends 32 levels per channel (needs the current firmware); `L5` sends 5 levels and works with any firmware |
+| `protocol` | `L5` | Starting frame format. `L6` sends 32 levels per channel (needs the current firmware); `L5` sends 5 levels and works with any firmware. Can be switched live from the web page or `POST /api/protocol`; once switched, the saved choice in `state.json` overrides this |
 | `panel_key` | `null` | Signs every UDP packet; must match `AUTH_KEY` in the firmware's `src/secrets.h`. Falls back to the `LEDSIGN_KEY` environment variable |
+| `keepalive` | `1.0` | Seconds after which an unchanged panel is sent its frame again. Keeps panels off their IP screen (shown after 10 s without frames) and limits how long a lost packet can leave one out of date. Keep it well under 10 |
 | `gamma` | `2.2` | `L6` only: gamma correction from 8-bit colour to the panels' linear levels. Higher = darker mid-tones |
 | `font` | auto | Path to a `.ttf`. Default: DejaVu Sans / Arial / Pillow's built-in |
 | `state_file` | `state.json` | Where settings are saved. `null` disables saving |
@@ -78,7 +79,11 @@ journalctl -u ledsignd -f
 
 **Windows.** Install [NSSM](https://nssm.cc), then run `service\install-windows.ps1` in an elevated PowerShell. Logs go to `daemon\ledsignd.log`.
 
-The daemon sends a frame every 1/fps seconds even when nothing changes. That stops the panels falling back to showing their IP address, which they do after 10 seconds without data. It also re-sends brightness every 10 seconds, so a panel that reboots picks the setting up again.
+The daemon renders `fps` times a second, but only sends a panel a frame when its part of the picture has changed. Otherwise it re-sends the frame every `keepalive` seconds (default 1), which stops the panels falling back to showing their IP address after 10 seconds without frames. With L6, a changed panel is always sent both halves, because the firmware only shows a frame once both have arrived.
+
+On two panels, a clock or still picture uses about 2 KB/s with L5 and 4 KB/s with L6, compared with about 62 and 125 KB/s when every frame was sent. Scrolling text and animations still send every frame while they move. `GET /api/state` includes running `network` totals of packets and bytes sent.
+
+The daemon also re-sends brightness every 10 seconds and sync mode every 2 seconds, so a panel that reboots picks both up again.
 
 ## API
 
@@ -86,8 +91,10 @@ Any colour can be given as `"#ff8000"`, `"#f80"`, `"orange"`, `"255,128,0"` or `
 
 | Method & path | Body | What it does |
 |---|---|---|
-| `GET /api/state` | | Display size, brightness, border, active plugin, messages |
+| `GET /api/state` | | Display size, brightness, protocol, test strip, border, active plugin, messages, and packets/bytes sent |
 | `POST /api/brightness` | `{"value": 0-255}` | Panel brightness |
+| `POST /api/test-strip` | `{"enabled": bool}` | Gradient test strip on the bottom row of every panel: black-to-full ramps in red, green, blue and white, drawn over everything else. Use it to compare `L5` (5 steps) with `L6` (smooth) |
+| `POST /api/protocol` | `{"protocol": "L5" \| "L6"}` | Frame format sent to the panels, from the next frame on. `L6` needs the BCM firmware on every panel |
 | `GET /api/border` | | Border settings |
 | `POST /api/border` | `{"enabled": bool, "color": colour, "width": 1-4}` | Change the border. All fields optional |
 | `GET /api/plugins` | | Every plugin, with its parameter schema and current values |
@@ -257,7 +264,10 @@ The API applies a change in this order: it converts each value with its `Param`,
 |---|---|
 | `self.ctx.fonts.fit(max_height, text=None, max_width=None)` | Largest font whose line fits `max_height`, and `text` fits `max_width` if given. Results are cached, so calling it every frame is fine |
 | `self.ctx.fonts.get(size)` | The font at a given pixel size |
-| `draw_text_box(img, text, font, color, box=None, align="center")` | One line of text centred vertically in `box` (`x0, y0, x1, y1`) |
+| `self.ctx.fonts.fit_caps(cap_height, text=None, max_width=None)` | Largest font whose capitals and digits are at most `cap_height` tall. Good for times and numbers, which have no descenders, so they can use the whole height |
+| `draw_text_box(img, text, font, color, box=None, align="center")` | One line of text centred vertically in `box` (`x0, y0, x1, y1`). Capitals and digits are centred exactly; if descenders (g, y, p) would fall outside the box, the line moves up just enough to fit them |
+| `draw_text_at(img, text, font, color, cap_top, x0=0, x1=None, align="center")` | One line with the top of its capitals at `y = cap_top`. Use it to stack lines yourself (see `plugins/worldclock.py`) |
+| `cap_extent(font)`, `descender(font)` | `(cap top, baseline)` relative to the draw position, and how far descenders drop below the baseline |
 | `draw_marquee(img, text, font, color, elapsed, speed, box=None)` | Centres text that fits; otherwise scrolls it right to left at `speed` px/s |
 | `draw_text(img, (x, y), text, font, color)` | Text with its top-left at `(x, y)` |
 | `text_width(font, text)` | Width in pixels |

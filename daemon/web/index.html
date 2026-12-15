@@ -91,8 +91,18 @@
   </section>
 
   <section class="card">
-    <h2>Brightness</h2>
-    <div class="row"><input type="range" id="brightness" min="0" max="255" class="grow"><span id="brightness-val" style="width:3em;text-align:right"></span></div>
+    <h2>Display</h2>
+    <label class="field"><span>Brightness</span>
+      <div class="row"><input type="range" id="brightness" min="0" max="255" class="grow"><span id="brightness-val" style="width:3em;text-align:right"></span></div></label>
+    <label class="field"><span>Protocol</span>
+      <div class="seg" id="protocol">
+        <button type="button" data-p="L5">L5 · 5 levels</button>
+        <button type="button" data-p="L6">L6 · 32 levels</button>
+      </div>
+      <div class="help">L6 gives smoother colours but needs the BCM firmware on every panel. L5 works with any firmware.</div></label>
+    <label class="field"><span>Gradient test strip</span>
+      <input type="checkbox" id="test-strip">
+      <div class="help">Red, green, blue and white ramps along the bottom row of each panel, to compare L5 and L6.</div></label>
   </section>
 
   <section class="card wide">
@@ -227,6 +237,8 @@ async function refreshState() {
   if (document.activeElement !== $("brightness")) {
     $("brightness").value = state.brightness; $("brightness-val").textContent = state.brightness;
   }
+  [...$("protocol").children].forEach(btn => btn.classList.toggle("on", btn.dataset.p === state.protocol));
+  $("test-strip").checked = !!state.test_strip;
   const b = state.border;
   $("border-enabled").checked = b.enabled;
   if (document.activeElement !== $("border-color")) $("border-color").value = b.color;
@@ -258,6 +270,13 @@ function setupDisplayControls() {
   $("border-enabled").onchange = (e) => run(() => api("POST", "/api/border", { enabled: e.target.checked }));
   const sendBorderColor = debounce((c) => run(() => api("POST", "/api/border", { color: c, enabled: true }).then(refreshState)), 120);
   $("border-color").oninput = (e) => sendBorderColor(e.target.value);
+
+  [...$("protocol").children].forEach(btn => {
+    btn.onclick = () => run(async () => { await api("POST", "/api/protocol", { protocol: btn.dataset.p }); refreshState(); },
+                            `Sending ${btn.dataset.p}`);
+  });
+
+  $("test-strip").onchange = (e) => run(() => api("POST", "/api/test-strip", { enabled: e.target.checked }));
 
   const sendBrightness = debounce((v) => run(() => api("POST", "/api/brightness", { value: +v })), 100);
   $("brightness").oninput = (e) => { $("brightness-val").textContent = e.target.value; sendBrightness(e.target.value); };
